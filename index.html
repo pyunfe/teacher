@@ -1189,7 +1189,8 @@
             Object.values(overridesSnapshot || {}).forEach(wk => {
                 const teacherWeek = wk && wk[teacherName];
                 if (!teacherWeek) return;
-                const entry = teacherWeek[identityKey] || (identityKey === studentName ? null : teacherWeek[studentName]);
+                const entryKey = overrideLookupKeys(student).find(k => teacherWeek[k]);
+                const entry = entryKey ? teacherWeek[entryKey] : null;
                 if (!entry) return;
                 if (Array.isArray(entry.slotIds)) {
                     entry.slotIds.forEach(id => ownSlotIds.add(id)); // 옛 형식(하위 호환)
@@ -1217,7 +1218,7 @@
                         if (sep === -1) return;
                         const keyName = key.slice(0, sep);
                         const keySlotId = key.slice(sep + 2);
-                        if (keyName === studentName && ownSlotIds.has(keySlotId)) {
+                        if ((keyName === studentName || (student.sid && keyName === student.sid)) && ownSlotIds.has(keySlotId)) {
                             delete weekRecords[key];
                         }
                     });
@@ -1232,6 +1233,8 @@
                     const wk = weeklyOverrides[weekKey];
                     if (!wk || !wk[teacherName]) return;
                     const teacherWeek = wk[teacherName];
+                    // 새 키(sid)와 옛 키(이름::학교, 이름 단독)를 모두 지운다. 이름 단독 키는 identityKey===이름일 때만(학교 있는 동명이인 보호는 기존 동작 유지).
+                    if (student.sid && teacherWeek[student.sid]) delete teacherWeek[student.sid];
                     if (teacherWeek[identityKey]) delete teacherWeek[identityKey];
                     if (identityKey === studentName && teacherWeek[studentName]) delete teacherWeek[studentName];
                 });
@@ -1668,13 +1671,28 @@
             return student.school ? `${student.name}::${student.school}` : student.name;
         }
 
+        // weeklyOverrides 저장 키: 학생 id(sid)가 있으면 sid, 없으면 옛 방식(이름::학교).
+        // 읽을 때는 sid 키 → 이름::학교 → 이름 단독 순으로 찾고(옛 기록 호환), 쓸 때는 sid 키로만 쓰며 옛 키는 지운다.
+        function overrideStoreKey(student) {
+            if (!student) return '';
+            return student.sid ? student.sid : overrideKey(student);
+        }
+
+        function overrideLookupKeys(student) {
+            if (!student) return [];
+            const keys = [];
+            [student.sid, overrideKey(student), student.name].forEach(k => { if (k && !keys.includes(k)) keys.push(k); });
+            return keys;
+        }
+
         function getWeeklyOverride(teacherName, student, weekKey) {
             const wk = weeklyOverrides[weekKey];
             if (!wk || !wk[teacherName]) return null;
             const teacherWeek = wk[teacherName];
-            const key = overrideKey(student);
-            if (teacherWeek[key]) return teacherWeek[key];
-            if (student && teacherWeek[student.name]) return teacherWeek[student.name];
+            const keys = overrideLookupKeys(student);
+            for (let i = 0; i < keys.length; i++) {
+                if (teacherWeek[keys[i]]) return teacherWeek[keys[i]];
+            }
             return null;
         }
 
@@ -1686,10 +1704,8 @@
             const wk = weeklyOverrides[weekKey];
             if (!wk || !wk[teacherName]) return;
             const teacherWeek = wk[teacherName];
-            const key = overrideKey(student);
             let changed = false;
-            if (teacherWeek[key]) { delete teacherWeek[key]; changed = true; }
-            if (student && teacherWeek[student.name]) { delete teacherWeek[student.name]; changed = true; }
+            overrideLookupKeys(student).forEach(k => { if (teacherWeek[k]) { delete teacherWeek[k]; changed = true; } });
             if (changed) saveWeeklyOverridesForTeacher(weekKey, teacherName);
         }
 
@@ -1705,16 +1721,18 @@
             if (!weeklyOverrides[weekKey]) weeklyOverrides[weekKey] = {};
             if (!weeklyOverrides[weekKey][teacherName]) weeklyOverrides[weekKey][teacherName] = {};
             const teacherWeek = weeklyOverrides[weekKey][teacherName];
-            const key = overrideKey(student);
+            const key = overrideStoreKey(student);
+            const lookupKeys = overrideLookupKeys(student);
 
-            const existing = teacherWeek[key] || (student && teacherWeek[student.name]);
+            const existingKey = lookupKeys.find(k => teacherWeek[k]);
+            const existing = existingKey ? teacherWeek[existingKey] : undefined;
             const moves = (existing && Array.isArray(existing.moves)) ? existing.moves.slice() : [];
             // 이미 같은 시간대에서 나가는 move가 있으면(그 시간대를 이번 주에 또 다시 옮기는 경우) 대체한다.
             const remainingMoves = moves.filter(m => !(m.from || []).some(id => fromSlotIds.includes(id)));
             remainingMoves.push({ from: fromSlotIds.slice(), to: toSlotIds.slice() });
 
             teacherWeek[key] = { moves: remainingMoves };
-            if (student && key !== student.name) delete teacherWeek[student.name];
+            lookupKeys.forEach(k => { if (k !== key) delete teacherWeek[k]; });
         }
 
         // 해당 주차에 실제로 표시될 시간대 ID 목록 (임시 이동이 있으면 그것을 반영, 없으면 강사별 기본 시간표를 반환)
@@ -2049,8 +2067,8 @@
                     // 이번 주차에 걸려있던 임시 이동 기록은 정리한다.
                     const wk = weeklyOverrides[currentSelectedWeek];
                     if (wk && wk[teacherName]) {
+                        overrideLookupKeys(student).forEach(k => { delete wk[teacherName][k]; });
                         delete wk[teacherName][key];
-                        delete wk[teacherName][student.name];
                     }
                 }
             });
@@ -2230,10 +2248,11 @@
             const teacherName = moveSelectedStudents[0].teacherName;
 
             moveSelectedStudents.forEach(({ name, slotId }) => {
-                const rec = getStudentRecord(name, slotId);
+                const sid = resolveAttendanceSid(name, slotId);
+                const rec = getStudentRecord(name, slotId, sid);
                 rec.status = '결석';
                 rec.memo = reason;
-                saveAttendanceRecord(currentSelectedWeek, getRecordKey(name, slotId), rec);
+                saveAttendanceRecord(currentSelectedWeek, getRecordKey(name, slotId, sid), rec);
             });
 
             if (getCurrentActiveTeacher() === "통합출석부") {
@@ -2438,43 +2457,67 @@
             renderManagementStudents(teacherName);
         }
 
-        function getRecordKey(studentName, slotId) {
-            return `${studentName}__${slotId}`;
+        // 출석 기록 키: 학생 id(sid)가 있으면 `sid__슬롯ID`, 없으면 옛 방식 `이름__슬롯ID`.
+        // sid를 모르는 호출(버튼 클릭 등)은 그 슬롯의 강사 명단에서 이름+슬롯으로 학생을 찾아 sid를 정한다.
+        function findSlotOwnerTeacher(slotId) {
+            for (const tn of Object.keys(teacherDataStore)) {
+                const sl = (teacherDataStore[tn] && teacherDataStore[tn].slots) || {};
+                for (const day of ['friday', 'saturday', 'sunday']) {
+                    if ((sl[day] || []).some(x => x.id === slotId)) return tn;
+                }
+            }
+            return null;
         }
 
-        function getStudentRecord(studentName, slotId) {
+        function resolveAttendanceSid(studentName, slotId) {
+            const tn = findSlotOwnerTeacher(slotId);
+            if (!tn) return '';
+            const found = getRosterWithPast(tn).find(s => s.name === studentName && s.sid
+                && isVisibleInWeek(s, currentSelectedWeek) && getEffectiveSlotIds(tn, s, currentSelectedWeek).includes(slotId));
+            return found ? found.sid : '';
+        }
+
+        function getRecordKey(studentName, slotId, sid) {
+            const id = sid || resolveAttendanceSid(studentName, slotId);
+            return `${id || studentName}__${slotId}`;
+        }
+
+        function getStudentRecord(studentName, slotId, sid) {
             if (!attendanceRecords[currentSelectedWeek]) {
                 attendanceRecords[currentSelectedWeek] = {};
             }
-            const key = getRecordKey(studentName, slotId);
-            if (!attendanceRecords[currentSelectedWeek][key]) {
-                // 시간표별 개별 기록 대신 옛 데이터(학생 이름만으로 저장된 기록)가 있으면 초기값으로 쓰고
-                const legacy = attendanceRecords[currentSelectedWeek][studentName];
-                attendanceRecords[currentSelectedWeek][key] = legacy
+            const week = attendanceRecords[currentSelectedWeek];
+            const key = getRecordKey(studentName, slotId, sid);
+            if (!week[key]) {
+                // 새 키(sid__슬롯)가 없으면 옛 키(이름__슬롯) → 더 옛 데이터(이름만)가 있는지 보고 초기값으로 쓴다.
+                const legacy = week[`${studentName}__${slotId}`] || week[studentName];
+                week[key] = legacy
                     ? { status: legacy.status, memo: legacy.memo }
                     : { status: '출석', memo: '' };
             }
-            return attendanceRecords[currentSelectedWeek][key];
+            return week[key];
         }
 
         function updateStudentStatus(studentName, slotId, status) {
-            const rec = getStudentRecord(studentName, slotId);
+            const sid = resolveAttendanceSid(studentName, slotId);
+            const rec = getStudentRecord(studentName, slotId, sid);
             rec.status = status;
-            saveAttendanceRecord(currentSelectedWeek, getRecordKey(studentName, slotId), rec);
+            saveAttendanceRecord(currentSelectedWeek, getRecordKey(studentName, slotId, sid), rec);
         }
 
-        function updateStudentMemo(studentName, slotId, memoText) {
-            const rec = getStudentRecord(studentName, slotId);
+        function updateStudentMemo(studentName, slotId, memoText, sid) {
+            sid = sid || resolveAttendanceSid(studentName, slotId);
+            const rec = getStudentRecord(studentName, slotId, sid);
             rec.memo = memoText;
             const weekKey = currentSelectedWeek;
-            const recordKey = getRecordKey(studentName, slotId);
+            const recordKey = getRecordKey(studentName, slotId, sid);
             debouncedSave(`attendanceRecord::${weekKey}::${recordKey}`, 500, () => {
                 saveAttendanceRecord(weekKey, recordKey, rec);
             });
         }
 
-        function flushStudentMemo(studentName, slotId) {
-            flushDebouncedSave(`attendanceRecord::${currentSelectedWeek}::${getRecordKey(studentName, slotId)}`);
+        function flushStudentMemo(studentName, slotId, sid) {
+            flushDebouncedSave(`attendanceRecord::${currentSelectedWeek}::${getRecordKey(studentName, slotId, sid)}`);
             // 이어서 누른 버튼 클릭이 씹히지 않도록 잠깐 뒤에 팝업 갱신
             setTimeout(refreshCallPopup, 250);
         }
@@ -2579,7 +2622,7 @@
                         let studentsHtml = "";
 
                         slotStudents.forEach(s => {
-                            const rec = getStudentRecord(s.name, slot.id);
+                            const rec = getStudentRecord(s.name, slot.id, s.sid);
                             const isAtt = rec.status === '출석';
                             const isTemp = isSlotTempForStudent(tName, s, currentSelectedWeek, slot.id);
                             const isNewThisWeek = isNewInWeek(s, currentSelectedWeek);
@@ -2603,8 +2646,8 @@
                                     </div>
                                     <div class="flex-1 min-w-0">
                                         <input type="text" placeholder="비고" value="${rec.memo}"
-                                            oninput="updateStudentMemo('${s.name}', '${slot.id}', this.value)"
-                                            onblur="flushStudentMemo('${s.name}', '${slot.id}')"
+                                            oninput="updateStudentMemo('${s.name}', '${slot.id}', this.value, '${s.sid || ''}')"
+                                            onblur="flushStudentMemo('${s.name}', '${slot.id}', '${s.sid || ''}')"
                                             class="w-full text-[11px] border border-zinc-200 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-primary text-zinc-700 bg-white">
                                     </div>
                                 </div>
@@ -2675,7 +2718,7 @@
                     let studentsHtml = "";
 
                     slotStudents.forEach(s => {
-                        const rec = getStudentRecord(s.name, slot.id);
+                        const rec = getStudentRecord(s.name, slot.id, s.sid);
                         const isAtt = rec.status === '출석';
                         const isTemp = isSlotTempForStudent(teacherName, s, currentSelectedWeek, slot.id);
                         const isNewThisWeek = isNewInWeek(s, currentSelectedWeek);
@@ -2699,8 +2742,8 @@
                                 </div>
                                 <div class="flex-1 min-w-0">
                                     <input type="text" placeholder="비고" value="${rec.memo}"
-                                        oninput="updateStudentMemo('${s.name}', '${slot.id}', this.value)"
-                                        onblur="flushStudentMemo('${s.name}', '${slot.id}')"
+                                        oninput="updateStudentMemo('${s.name}', '${slot.id}', this.value, '${s.sid || ''}')"
+                                        onblur="flushStudentMemo('${s.name}', '${slot.id}', '${s.sid || ''}')"
                                         class="w-full text-[11px] border border-zinc-200 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-primary text-zinc-700 bg-white">
                                 </div>
                             </div>
@@ -2837,10 +2880,10 @@
         var callPopupLastHtml = null;
         try { callPopupMinimized = localStorage.getItem("guksungCallPopupMin") === "1"; } catch (err) {}
 
-        function peekAttendanceRecord(studentName, slotId) {
+        function peekAttendanceRecord(studentName, slotId, sid) {
             const week = attendanceRecords[currentSelectedWeek];
             if (!week) return null;
-            return week[getRecordKey(studentName, slotId)] || week[studentName] || null;
+            return week[getRecordKey(studentName, slotId, sid)] || week[`${studentName}__${slotId}`] || week[studentName] || null;
         }
 
         function collectCallPopupItems() {
@@ -2856,7 +2899,7 @@
                             getRosterWithPast(tName).forEach(s => {
                                 if (!isVisibleInWeek(s, currentSelectedWeek)) return;
                                 if (!getEffectiveSlotIds(tName, s, currentSelectedWeek).includes(slot.id)) return;
-                                const rec = peekAttendanceRecord(s.name, slot.id);
+                                const rec = peekAttendanceRecord(s.name, slot.id, s.sid);
                                 if (!rec || rec.status !== '결석' || String(rec.memo || '').trim() !== '전화주세요') return;
                                 items.push({ tName, s, slot, rec, order: [gIdx, group.teachers.indexOf(tName), dIdx, parseSlotTime(slot.title)] });
                             });
@@ -2927,7 +2970,7 @@
                                 </div>
                                 <div class="flex-1 min-w-0">
                                     <input type="text" placeholder="비고" value="${escapeHtml(rec.memo)}"
-                                        oninput="updateStudentMemo('${s.name}', '${slot.id}', this.value)"
+                                        oninput="updateStudentMemo('${s.name}', '${slot.id}', this.value, '${s.sid || ''}')"
                                         onblur="callPopupMemoBlur('${s.name}', '${slot.id}')"
                                         class="w-full text-[11px] border border-zinc-200 rounded px-2 py-1 focus:outline-none focus:ring-1 focus:ring-primary text-zinc-700 bg-white">
                                 </div>
