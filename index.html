@@ -4914,7 +4914,16 @@
         // ---------------------------------------------------------------------
         var spNoteLecs = [];     // 통특강 목록
         var spNoteWeek = {};     // 특강 id -> 보고 있는 주의 월요일 (YYYY-MM-DD)
-        var spNoteData = {};     // 특강id:월요일 -> 수강생 배열 [{student_id,name,school,grade,notes:{날짜:비고}}]
+        var spNoteData = {};     // 특강 id -> 수강생 배열 [{student_id,name,school,grade,notes:{날짜:'출석'|'차감'}}] (전체 기간)
+        var SP_DEPOSIT = 100000, SP_DEDUCT = 10000;   // 통특강 보증금, 차감 1회당 금액
+
+        // 남은 보증금 = 10만원 - (전체 기간의 차감 횟수 × 1만원), 0원 아래로는 내려가지 않는다.
+        function spDepositHtml(st) {
+            var notes = st.notes || {};
+            var n = Object.keys(notes).filter(function (d) { return notes[d] === '차감'; }).length;
+            var left = Math.max(0, SP_DEPOSIT - n * SP_DEDUCT);
+            return '<span class="' + (n ? 'text-[#b91c1c]' : 'text-zinc-700') + '">' + left.toLocaleString('ko-KR') + '원</span>';
+        }
 
         function spNoteVisible() {
             var t = spTargetTeacher();
@@ -4938,16 +4947,15 @@
                 if (wk > last) wk = last;
                 spNoteWeek[l.id] = wk;
                 var days = [0, 1, 2, 3, 4].map(function (i) { return spAddDays(wk, i); });
-                var key = l.id + ':' + wk;
-                var rows = spNoteData[key];
-                if (rows === undefined) spNoteLoad(l.id, wk);
+                var rows = spNoteData[l.id];
+                if (rows === undefined) spNoteLoad(l.id, m[1], m[2]);
                 var head = days.map(function (d) {
                     var out = d < m[1] || d > m[2];
                     return '<th class="border border-zinc-200 px-2 py-2 text-xs font-bold ' + (d === today ? 'bg-primary text-white' : out ? 'bg-zinc-100 text-zinc-400' : 'bg-zinc-50 text-zinc-700') + '" style="min-width:120px">' + spFmtDate(d) + '</th>';
                 }).join('');
                 var body;
-                if (!rows) body = '<tr><td colspan="7" class="text-center text-xs text-zinc-400 py-6">' + (rows === undefined || rows === null ? '불러오는 중...' : '') + '</td></tr>';
-                else if (!rows.length) body = '<tr><td colspan="7" class="text-center text-xs text-zinc-400 py-6">신청한 학생이 없습니다.</td></tr>';
+                if (!rows) body = '<tr><td colspan="8" class="text-center text-xs text-zinc-400 py-6">' + (rows === undefined || rows === null ? '불러오는 중...' : '') + '</td></tr>';
+                else if (!rows.length) body = '<tr><td colspan="8" class="text-center text-xs text-zinc-400 py-6">신청한 학생이 없습니다.</td></tr>';
                 else body = rows.map(function (x, i) {
                     var cells = days.map(function (d) {
                         var out = d < m[1] || d > m[2];
@@ -4955,7 +4963,8 @@
                         return '<td class="border border-zinc-200 px-1 py-1">' + spNoteButtons(l.id, x.student_id, d, (x.notes && x.notes[d]) || '') + '</td>';
                     }).join('');
                     return '<tr><td class="border border-zinc-200 px-2 py-1 text-center text-[11px] text-zinc-400 bg-zinc-50">' + (i + 1) + '</td>' +
-                        '<td class="border border-zinc-200 px-2 py-1 text-xs font-bold text-zinc-900 whitespace-nowrap bg-zinc-50">' + spEsc(x.name) + ' <span class="font-normal text-zinc-500">(' + spEsc(spSchoolGrade(x.school, x.grade)) + ')</span></td>' + cells + '</tr>';
+                        '<td class="border border-zinc-200 px-2 py-1 text-xs font-bold text-zinc-900 whitespace-nowrap bg-zinc-50">' + spEsc(x.name) + ' <span class="font-normal text-zinc-500">(' + spEsc(spSchoolGrade(x.school, x.grade)) + ')</span></td>' +
+                        '<td id="sp-dep-' + l.id + '-' + x.student_id + '" class="border border-zinc-200 px-2 py-1 text-center text-xs font-bold whitespace-nowrap">' + spDepositHtml(x) + '</td>' + cells + '</tr>';
                 }).join('');
                 return '<div class="bg-white p-5 rounded-2xl shadow-sm border border-zinc-200">' +
                     '<div class="flex flex-wrap justify-between items-center gap-2 mb-4 pb-2 border-b border-zinc-100">' +
@@ -4967,16 +4976,16 @@
                     '<button onclick="spNoteNav(' + l.id + ',0)" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-zinc-100 text-zinc-700 hover:bg-zinc-200">이번 주</button></div></div>' +
                     '<div class="overflow-x-auto"><table class="w-full border-collapse"><thead><tr>' +
                     '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs w-10">#</th>' +
-                    '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs" style="min-width:130px">이름</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
+                    '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs" style="min-width:130px">이름</th>' +
+                    '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs" style="min-width:90px">보증금</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
             }).join('');
         }
-        async function spNoteLoad(lid, wk) {
-            var key = lid + ':' + wk;
-            spNoteData[key] = null;   // 불러오는 중(다시 요청하지 않음)
-            var res = await spRpc('sp_note_roster', { p_lecture: lid, p_from: wk, p_to: spAddDays(wk, 4) });
-            if (res.error) { alert('명단을 불러오지 못했습니다: ' + res.error.message); spNoteData[key] = []; }
-            else spNoteData[key] = res.data || [];
-            if (spNoteWeek[lid] === wk) spNoteRender();
+        async function spNoteLoad(lid, from, to) {
+            spNoteData[lid] = null;   // 불러오는 중(다시 요청하지 않음)
+            var res = await spRpc('sp_note_roster', { p_lecture: lid, p_from: from, p_to: to });
+            if (res.error) { alert('명단을 불러오지 못했습니다: ' + res.error.message); spNoteData[lid] = []; }
+            else spNoteData[lid] = res.data || [];
+            spNoteRender();
         }
         function spNoteNav(lid, dir) {
             var cur = spNoteWeek[lid] || spMonday(spToday());
@@ -4991,7 +5000,7 @@
             }).join('') + '</div>';
         }
         async function spNoteToggle(lid, sid, ymd, mark, btn) {
-            var rows = spNoteData[lid + ':' + spNoteWeek[lid]] || [];
+            var rows = spNoteData[lid] || [];
             var st = rows.filter(function (x) { return x.student_id === sid; })[0];
             if (!st) return;
             var cell = btn.parentNode.parentNode;   // 버튼 -> div -> td
@@ -5002,6 +5011,8 @@
             else {
                 st.notes = st.notes || {};
                 if (next) st.notes[ymd] = next; else delete st.notes[ymd];
+                var dep = document.getElementById('sp-dep-' + lid + '-' + sid);
+                if (dep) dep.innerHTML = spDepositHtml(st);
             }
             cell.innerHTML = spNoteButtons(lid, sid, ymd, (st.notes && st.notes[ymd]) || '');
         }
