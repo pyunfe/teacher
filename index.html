@@ -4798,7 +4798,7 @@
             }
             spClasses = res.data || [];
             spRosters = {};   // 명단은 보이는 회차마다 최신으로 다시 받는다
-            // 통특강(자습실형): 회차 없이 날짜별 비고만 적는 주간 표. SQL 미실행이면 조용히 건너뛴다.
+            // 통특강(자습실형): 회차 없이 날짜별 출석/차감만 체크하는 주간 표. SQL 미실행이면 조용히 건너뛴다.
             var nl = await spRpc('sp_note_lectures', {});
             spNoteLecs = (nl && !nl.error && Array.isArray(nl.data)) ? nl.data : [];
             spNoteData = {};
@@ -4909,7 +4909,7 @@
         }
 
         // ---------------------------------------------------------------------
-        // 통특강(자습실형) 주간 비고 출석부: 왼쪽 학생, 위에 월~금, 칸마다 비고만 적는다.
+        // 통특강(자습실형) 주간 출석부: 왼쪽 학생, 위에 월~금, 칸마다 [출석][차감] 버튼.
         //  - 데이터: sp_notes (RPC sp_note_lectures / sp_note_roster / sp_note_set)
         // ---------------------------------------------------------------------
         var spNoteLecs = [];     // 통특강 목록
@@ -4951,9 +4951,8 @@
                 else body = rows.map(function (x, i) {
                     var cells = days.map(function (d) {
                         var out = d < m[1] || d > m[2];
-                        var v = (x.notes && x.notes[d]) || '';
-                        return '<td class="border border-zinc-200 p-0 ' + (out ? 'bg-zinc-100' : '') + '"><input type="text" ' + (out ? 'disabled' : '') + ' value="' + spEsc(v) + '" maxlength="200" ' +
-                            'onchange="spNoteSave(' + l.id + ',\'' + x.student_id + '\',\'' + d + '\',this)" class="w-full h-9 px-2 text-xs bg-transparent focus:outline-none focus:bg-yellow-50 ' + (v ? 'bg-yellow-50 font-semibold text-zinc-800' : 'text-zinc-700') + '"></td>';
+                        if (out) return '<td class="border border-zinc-200 bg-zinc-100"></td>';
+                        return '<td class="border border-zinc-200 px-1 py-1">' + spNoteButtons(l.id, x.student_id, d, (x.notes && x.notes[d]) || '') + '</td>';
                     }).join('');
                     return '<tr><td class="border border-zinc-200 px-2 py-1 text-center text-[11px] text-zinc-400 bg-zinc-50">' + (i + 1) + '</td>' +
                         '<td class="border border-zinc-200 px-2 py-1 text-xs font-bold text-zinc-900 whitespace-nowrap bg-zinc-50">' + spEsc(x.name) + ' <span class="font-normal text-zinc-500">(' + spEsc(spSchoolGrade(x.school, x.grade)) + ')</span></td>' + cells + '</tr>';
@@ -4984,13 +4983,27 @@
             spNoteWeek[lid] = dir === 0 ? spMonday(spToday()) : spAddDays(cur, 7 * dir);
             spNoteRender();
         }
-        async function spNoteSave(lid, sid, ymd, el) {
-            var res = await spRpc('sp_note_set', { p_lecture: lid, p_student: sid, p_day: ymd, p_note: el.value });
-            if (res.error) { alert('저장하지 못했습니다: ' + res.error.message); return; }
+        // 칸마다 [출석][차감]. 기본은 둘 다 해제, 선택된 버튼을 다시 누르면 해제. 값은 비고(note)에 그대로 저장한다.
+        function spNoteButtons(lid, sid, ymd, value) {
+            return '<div class="flex justify-center gap-1">' + [['출석', 'bg-[#dcfce7] text-[#15803d] font-bold'], ['차감', 'bg-[#fee2e2] text-[#b91c1c] font-bold']].map(function (b) {
+                return '<button onclick="spNoteToggle(' + lid + ',\'' + sid + '\',\'' + ymd + '\',\'' + b[0] + '\',this)" class="px-2 py-1 text-[11px] rounded whitespace-nowrap disabled:opacity-50 ' +
+                    (value === b[0] ? b[1] : 'bg-zinc-100 text-zinc-500 font-semibold hover:bg-zinc-200') + '">' + b[0] + '</button>';
+            }).join('') + '</div>';
+        }
+        async function spNoteToggle(lid, sid, ymd, mark, btn) {
             var rows = spNoteData[lid + ':' + spNoteWeek[lid]] || [];
             var st = rows.filter(function (x) { return x.student_id === sid; })[0];
-            if (st) { st.notes = st.notes || {}; if (el.value.trim()) st.notes[ymd] = el.value.trim(); else delete st.notes[ymd]; }
-            el.classList.toggle('bg-yellow-50', !!el.value.trim());
+            if (!st) return;
+            var cell = btn.parentNode.parentNode;   // 버튼 -> div -> td
+            var next = (st.notes && st.notes[ymd]) === mark ? '' : mark;
+            cell.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+            var res = await spRpc('sp_note_set', { p_lecture: lid, p_student: sid, p_day: ymd, p_note: next });
+            if (res.error) alert('저장하지 못했습니다: ' + res.error.message);
+            else {
+                st.notes = st.notes || {};
+                if (next) st.notes[ymd] = next; else delete st.notes[ymd];
+            }
+            cell.innerHTML = spNoteButtons(lid, sid, ymd, (st.notes && st.notes[ymd]) || '');
         }
 
         function spPickDate(key, id) {
