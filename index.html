@@ -73,10 +73,14 @@
             <h1 class="text-2xl font-bold text-primary mb-2 tracking-tight">국성티처</h1>
             <p class="text-zinc-500 mb-6 text-sm">중·고등부 학생 관리 시스템 로그인</p>
             <div class="space-y-4">
-                <input type="password" id="login-input" placeholder="비밀번호를 입력해주세요" maxlength="20"
+                <select id="login-name"
+                    class="w-full px-4 py-3 border border-zinc-300 rounded-xl text-center text-lg bg-white focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                    <option value="">이름 선택</option>
+                </select>
+                <input type="password" id="login-input" placeholder="비밀번호" maxlength="72" autocomplete="current-password"
                     onkeydown="if(event.key === 'Enter') handleLogin()"
-                    class="w-full px-4 py-3 border border-zinc-300 rounded-xl text-center text-lg tracking-widest focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary">
-                <button onclick="handleLogin()" class="w-full bg-primary text-white py-3 rounded-xl font-semibold hover:bg-primary-hover transition">
+                    class="w-full px-4 py-3 border border-zinc-300 rounded-xl text-center text-lg focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary">
+                <button id="login-btn" onclick="handleLogin()" class="w-full bg-primary text-white py-3 rounded-xl font-semibold hover:bg-primary-hover transition">
                     로그인
                 </button>
             </div>
@@ -549,7 +553,7 @@
         var SUPABASE_URL = 'https://haaiwbjdlqwrfrvsurxi.supabase.co';
         var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhhYWl3YmpkbHF3cmZydnN1cnhpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODY1MTQ1NjQsImV4cCI6MjEwMjA5MDU2NH0.hiMuLbrgkF2W_-PR5dfwmqI2TAOLi3yJv25_iCMovFE';
 
-        var supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+        var supabaseClient = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { storageKey: 'guksung-teacher-auth' } }) : null;
 
         var isAdminLoggedIn = false;
         var currentSelectedWeek = "";
@@ -578,12 +582,15 @@
         var moveSelectionModeActive = false;
         var moveSelectedStudents = []; // [{name, teacherName, slotId, identityKey}, ...] - 시간대 카드(칸) 단위로 선택됨
 
-        const teacherMap = {
-            "9565": "황성웅", "9414": "정다운", "9062": "김신형",
-            "9248": "강윤지", "3374": "이현영", "2428": "김명일",
-            "1357": "김준영", "1316": "박신언", "5282": "윤태민",
-            "9270": "고광준", "4782": "이영찬", "5068": "오세현",
-            "5492": "강동현"
+        // 로그인 계정: 화면에서 고르는 이름 → Supabase Auth 아이디. 비밀번호와 권한은 Supabase(gs_accounts)에만 있다.
+        // 강사를 추가하면 여기와 Supabase 계정을 함께 만들어야 한다.
+        const LOGIN_DOMAIN = "@gukseong.teacher";
+        const LOGIN_IDS = {
+            "관리자": "admin",
+            "황성웅": "hsw", "강동현": "kdh", "정다운": "jdu", "김신형": "ksh",
+            "강윤지": "kyj", "이현영": "lhy", "김명일": "kmi",
+            "김준영": "kjy", "박신언": "pse", "윤태민": "ytm",
+            "고광준": "kgj", "이영찬": "lyc", "오세현": "osh"
         };
 
         const orderedTeacherNames = [
@@ -647,12 +654,12 @@
         var classroomTapSelectedKey = null;
 
         async function loadDataFromSupabase() {
-            if (!supabaseClient) return;
+            if (!supabaseClient) return false;
             try {
                 const { data, error } = await supabaseClient.from('app_data').select('*');
                 if (error) {
                     console.error("Supabase 로드 오류:", error);
-                    return;
+                    return false;
                 }
                 if (data && data.length > 0) {
                     const rowStore = data.find(r => r.id === 'studentStore');
@@ -673,8 +680,10 @@
                     });
                     normalizeSids();
                 }
+                return true;
             } catch (err) {
                 console.error("Supabase 데이터 연결 실패:", err);
+                return false;
             }
         }
 
@@ -1307,16 +1316,22 @@
             });
         }
 
+        // 쓰기가 거부되거나(로그인 만료·권한 해제) 실패하면 예외를 던져 저장 실패 배지와 안내창이 뜨게 한다.
         async function saveDataToSupabase(key, payload) {
             if (!supabaseClient) return;
+            let res;
             try {
-                await supabaseClient.from('app_data').upsert({
+                res = await supabaseClient.from('app_data').upsert({
                     id: key,
                     data: payload,
                     updated_at: new Date()
                 });
             } catch (err) {
-                console.error("Supabase 저장 오류:", err);
+                res = { error: err };
+            }
+            if (res.error) {
+                console.error("Supabase 저장 오류:", res.error);
+                throw makeRemoteReadError(key, res.error);
             }
         }
 
@@ -1377,18 +1392,33 @@
         }
 
         window.addEventListener("DOMContentLoaded", async () => {
+            const nameSelect = document.getElementById("login-name");
+            Object.keys(LOGIN_IDS).forEach(n => nameSelect.add(new Option(n === "관리자" ? n : n + "T", n)));
+            try {
+                nameSelect.value = localStorage.getItem(LAST_LOGIN_NAME_KEY) || "";
+                localStorage.removeItem("guksungTeacherSession"); // 옛 번호 로그인 흔적 제거
+            } catch (err) {}
             initWeeks();
-            await loadDataFromSupabase();
-            setupRealtimeSync();
+            // 세션이 끊기면(계정 삭제·비밀번호 변경 등) 로그인 화면으로 돌려보낸다.
+            if (supabaseClient) supabaseClient.auth.onAuthStateChange((event) => {
+                if (event !== 'SIGNED_OUT') return;
+                setTimeout(() => {
+                    if (!document.getElementById("app-screen").classList.contains('hidden')) handleLogout();
+                }, 0);
+            });
             await tryRestoreSession();
         });
 
         // ===== 실시간 동기화 (다른 브라우저의 저장 내용을 새로고침 없이 반영) =====
         var pendingRealtimeRefresh = false;
 
-        function setupRealtimeSync() {
-            if (!supabaseClient) return;
-            supabaseClient
+        var realtimeChannel = null;
+        async function setupRealtimeSync() {
+            if (!supabaseClient || realtimeChannel) return;
+            const { data } = await supabaseClient.auth.getSession();
+            if (data.session) await supabaseClient.realtime.setAuth(data.session.access_token);
+            if (realtimeChannel) return;
+            realtimeChannel = supabaseClient
                 .channel('app_data_sync')
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'app_data' }, handleRealtimeAppDataChange)
                 .subscribe();
@@ -1509,27 +1539,17 @@
             }
         }
 
-        // 로그아웃하기 전까지는 앱을 껐다 켜거나 새로고침해도 로그인 상태가 유지되도록
-        // 로그인 신원만 localStorage에 저장해둔다(비밀번호 자체는 저장하지 않음).
-        const SESSION_STORAGE_KEY = "guksungTeacherSession";
+        // 로그인 유지는 Supabase Auth 세션이 담당한다(새로고침·앱 재실행에도 유지). 이름만 다음 로그인용으로 기억.
+        const LAST_LOGIN_NAME_KEY = "guksungTeacherLastName";
 
-        function persistSession() {
-            try {
-                localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ isAdmin: isAdminLoggedIn, identity: currentLoginIdentity }));
-            } catch (err) {}
-        }
-
-        function clearSession() {
-            try { localStorage.removeItem(SESSION_STORAGE_KEY); } catch (err) {}
-        }
-
-        function loadSession() {
-            try {
-                const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-                return raw ? JSON.parse(raw) : null;
-            } catch (err) {
-                return null;
-            }
+        // 로그인한 계정의 권한. { identity, isAdmin } 또는 권한이 없으면 null. 조회 실패는 예외.
+        async function fetchMyAccess() {
+            const { data, error } = await supabaseClient.rpc('gs_whoami');
+            if (error) throw error;
+            if (!data) return null;
+            if (data.role === 'admin') return { identity: "관리자", isAdmin: true };
+            if (data.role === 'teacher') return { identity: data.name, isAdmin: false };
+            return null;
         }
 
         function applyLoggedInUI(isAdmin, identity) {
@@ -1571,46 +1591,90 @@
             updateSmsApiStatusBanner();
             startReservationScheduler();
             refreshCallPopup(true);
+            setupRealtimeSync();
         }
 
-        async function handleLogin() {
-            const inputVal = document.getElementById("login-input").value.trim();
-            if (!inputVal) {
-                alert("비밀번호를 입력해주세요.");
+        async function enterApp(access) {
+            isAdminLoggedIn = access.isAdmin;
+            if (!(await loadDataFromSupabase())) {
+                alert("데이터를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침(F5)해 주세요.");
                 return;
             }
-
-            await loadDataFromSupabase();
             initWeeks();
+            applyLoggedInUI(access.isAdmin, access.identity);
+        }
 
-            if (inputVal === "admin8566") {
-                applyLoggedInUI(true, "관리자");
-            } else if (teacherMap[inputVal]) {
-                applyLoggedInUI(false, teacherMap[inputVal]);
-            } else {
-                alert("등록되지 않은 비밀번호입니다.");
+        var loginInProgress = false;
+        async function handleLogin() {
+            if (loginInProgress) return;
+            const name = document.getElementById("login-name").value;
+            const password = document.getElementById("login-input").value;
+            if (!name || !password) {
+                alert("이름을 고르고 비밀번호를 입력해주세요.");
                 return;
             }
-
-            persistSession();
+            if (!supabaseClient) {
+                alert("서버에 연결할 수 없습니다. 새로고침(F5)해 주세요.");
+                return;
+            }
+            const btn = document.getElementById("login-btn");
+            loginInProgress = true;
+            btn.disabled = true;
+            btn.textContent = "로그인 중...";
+            try {
+                const { error } = await supabaseClient.auth.signInWithPassword({ email: LOGIN_IDS[name] + LOGIN_DOMAIN, password });
+                if (error) {
+                    alert(error.status === 400 ? "비밀번호가 올바르지 않습니다." : "로그인하지 못했습니다. 인터넷 연결을 확인해주세요.\n(" + error.message + ")");
+                    return;
+                }
+                const access = await fetchMyAccess();
+                if (!access) {
+                    await supabaseClient.auth.signOut({ scope: 'local' });
+                    alert("사용 권한이 없는 계정입니다. 원장님께 문의해주세요.");
+                    return;
+                }
+                try { localStorage.setItem(LAST_LOGIN_NAME_KEY, name); } catch (err) {}
+                document.getElementById("login-input").value = "";
+                await enterApp(access);
+            } catch (err) {
+                console.error("로그인 실패:", err);
+                alert("로그인하지 못했습니다. 인터넷 연결을 확인하고 다시 시도해주세요.");
+            } finally {
+                loginInProgress = false;
+                btn.disabled = false;
+                btn.textContent = "로그인";
+            }
         }
 
         // 저장된 세션이 있으면 비밀번호 입력 없이 바로 이전 로그인 상태로 복원한다.
         async function tryRestoreSession() {
-            const session = loadSession();
-            if (!session || !session.identity) return;
-            applyLoggedInUI(!!session.isAdmin, session.identity);
+            if (!supabaseClient) return;
+            try {
+                const { data } = await supabaseClient.auth.getSession();
+                if (!data.session) return;
+                const access = await fetchMyAccess();
+                if (access) await enterApp(access);
+                else await supabaseClient.auth.signOut({ scope: 'local' });
+            } catch (err) {
+                console.error("로그인 복원 실패:", err);
+            }
         }
 
-        function handleLogout() {
+        // 이 기기만 로그아웃(같은 계정을 쓰는 다른 기기는 유지)
+        async function handleLogout() {
             document.getElementById("login-input").value = "";
             isAdminLoggedIn = false;
             currentLoginIdentity = null;
-            clearSession();
             stopReservationScheduler();
             document.getElementById("app-screen").classList.add("hidden");
             document.getElementById("login-screen").classList.remove("hidden");
             refreshCallPopup(true);
+            if (!supabaseClient) return;
+            if (realtimeChannel) {
+                supabaseClient.removeChannel(realtimeChannel);
+                realtimeChannel = null;
+            }
+            await supabaseClient.auth.signOut({ scope: 'local' });
         }
 
         function getFormattedDate(dateObj) {
@@ -3297,10 +3361,7 @@
                 const selectElem = document.getElementById("teacher-select");
                 if(selectElem) return selectElem.value;
             }
-            const badgeText = document.getElementById("user-badge").innerText;
-            for (let key in teacherMap) {
-                if (badgeText.includes(teacherMap[key])) return teacherMap[key];
-            }
+            if (currentLoginIdentity && currentLoginIdentity !== "관리자") return currentLoginIdentity;
             return "황성웅";
         }
 

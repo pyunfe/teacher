@@ -2,6 +2,14 @@
 
 강사별 학생/시간표/출석 관리 웹앱. 단일 파일 [index.html](index.html)로 되어 있고, 데이터는 전부 Supabase에 저장됨(로컬 파일이나 별도 백엔드 없음).
 
+## 로그인·권한 (2026-12-17)
+
+- 화면 로그인은 이름 선택 + 비밀번호 = Supabase Auth(`<아이디>@gukseong.teacher`, index.html의 `LOGIN_IDS`). 권한은 `gs_accounts` 표(site_admin/admin/teacher/sync).
+- `app_data`는 `gs_accounts`에 등록된 계정만 읽고 쓴다(anon 키만으로는 거부). 아래 curl의 `Authorization`에는 anon 키 대신 로그인 토큰을 넣어야 한다. 토큰은 `../국성티처-백업/tools/auth.js`(미니윤철 `config.json`의 `teacherSite` 계정)로 받는다.
+- SQL·비밀번호 파일은 `../국성티처-로그인/`(git 밖, 커밋 금지). 강사 추가: `LOGIN_IDS` + `1_계정만들기.sql`에 한 줄 추가 후 실행.
+- 홈페이지 SQL에서 `sp_att_*`·`sp_require_admin`을 다시 정의하는 파일을 재실행하면 권한 검사가 사라지므로, 그 뒤에 `2_데이터잠금.sql`을 다시 실행할 것.
+- Supabase에 새 표를 만들고 authenticated 정책을 주면 강사 계정도 접근하므로, `2_데이터잠금.sql`을 다시 실행해 홈페이지 관리자 전용으로 묶을 것.
+
 ## Supabase 접속 정보
 
 - URL: `https://haaiwbjdlqwrfrvsurxi.supabase.co`
