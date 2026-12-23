@@ -168,6 +168,8 @@
                     </div>
                 </div>
 
+                <div id="unassigned-panel" class="hidden space-y-4 mb-4"></div>
+
                 <div class="space-y-8" id="timetable-container">
 
                     <div class="bg-white p-5 rounded-2xl shadow-sm border border-zinc-200">
@@ -479,6 +481,13 @@
                 <div class="space-y-1">
                     <label class="text-xs font-semibold text-zinc-600">반 이름 및 시간대 *</label>
                     <input type="text" id="slot-modal-title-input" placeholder="예: 청담중1 (오후 2시 - 오후 5시)" class="w-full border border-zinc-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-primary">
+                </div>
+                <div class="space-y-1">
+                    <label class="flex items-center space-x-2 text-xs font-semibold text-zinc-600 cursor-pointer">
+                        <input type="checkbox" id="slot-modal-all-weeks" class="w-4 h-4 text-primary rounded border-zinc-300 focus:ring-primary">
+                        <span id="slot-modal-all-weeks-label">지난 주차에도 적용</span>
+                    </label>
+                    <p id="slot-modal-week-hint" class="text-[11px] text-zinc-400"></p>
                 </div>
                 <div id="slot-modal-delete-section" class="hidden pt-3 border-t border-zinc-100">
                     <button type="button" onclick="deleteSlotModalItem()" class="text-xs bg-rose-50 hover:bg-rose-100 text-rose-600 px-3 py-1.5 rounded-lg font-semibold transition">박스 삭제</button>
@@ -1104,20 +1113,15 @@
             one.id = id; store.students.push(one); return true;
         }
         // 시간대 박스
-        function opSlotAdd(store, teacher, day, slot) { storeEnsureTeacher(store, teacher).slots[day].push({ id: slot.id, title: slot.title }); return true; }
-        function opSlotRename(store, teacher, day, slotId, title) {
-            const s = storeEnsureTeacher(store, teacher).slots[day].find(x => x.id === slotId); if (!s) return false; s.title = title; return true;
+        function opSlotAdd(store, teacher, day, slot) { storeEnsureTeacher(store, teacher).slots[day].push({ ...slot }); return true; }
+        function opSlotRename(store, teacher, day, slotId, title, weekKey, prevWeek, allWeeks) {
+            const s = storeEnsureTeacher(store, teacher).slots[day].find(x => x.id === slotId); if (!s) return false;
+            applySlotRename(s, title, weekKey, prevWeek, allWeeks); return true;
         }
-        // 박스 삭제: 이 강사 담당 학생의 현재 시간표에서 빼고, 시간표가 비면 학생을 제거(옛 applySlotDeletion과 동일)
-        function opSlotDelete(store, teacher, day, slotId) {
-            const t = storeEnsureTeacher(store, teacher);
-            t.slots[day] = t.slots[day].filter(s => s.id !== slotId);
-            store.students = store.students.filter(st => {
-                const cur = storeCurAssignment(st); if (cur.teacher !== teacher) return true;
-                cur.slotIds = cur.slotIds.filter(id => id !== slotId);
-                return cur.slotIds.length > 0;
-            });
-            return true;
+        // 박스 삭제: 종료 주차만 기록. 학생의 시간표·기록은 건드리지 않는다.
+        function opSlotDelete(store, teacher, day, slotId, lastWeek) {
+            const s = storeEnsureTeacher(store, teacher).slots[day].find(x => x.id === slotId); if (!s) return false;
+            s.toWeek = lastWeek; return true;
         }
 
         // 연산을 서버 최신본에 적용해 저장 (최신본 조회 -> 연산 -> studentStore 저장 -> 재생성한 teacherDataStore 저장)
@@ -1956,8 +1960,9 @@
             moveModalStudentIdentityKey = overrideKey(resolvedStudent);
             const isTemp = hasWeeklyOverride(teacherName, resolvedStudent, currentSelectedWeek);
 
-            document.getElementById("move-scope-week").checked = true;
-            document.getElementById("move-scope-default").checked = false;
+            const fromUnassigned = anchorSlotId === UNASSIGNED_SLOT && !(resolvedStudent && resolvedStudent.__projected);
+            document.getElementById("move-scope-week").checked = !fromUnassigned;
+            document.getElementById("move-scope-default").checked = fromUnassigned;
             document.getElementById("move-modal-clear-override-btn").classList.toggle("hidden", !isTemp);
             document.getElementById("move-modal-delete-section").classList.toggle("hidden", !isAdminLoggedIn);
             document.getElementById("move-modal-delete-week-label").innerText = currentSelectedWeek;
@@ -1986,8 +1991,9 @@
             document.getElementById("move-modal-student-name").innerText = `${titleText} (${teacherName}T)`;
             document.getElementById("move-modal-week-label").innerText = currentSelectedWeek;
 
-            document.getElementById("move-scope-week").checked = true;
-            document.getElementById("move-scope-default").checked = false;
+            const allUnassigned = studentKeys.every(k => anchorsByKey && anchorsByKey[k] && anchorsByKey[k].every(id => id === UNASSIGNED_SLOT));
+            document.getElementById("move-scope-week").checked = !allUnassigned;
+            document.getElementById("move-scope-default").checked = allUnassigned;
             // 다중 선택 시에는 학생별 임시 설정 상태가 서로 다를 수 있어 개별 초기화/삭제 기능은 숨김
             document.getElementById("move-modal-clear-override-btn").classList.add("hidden");
             document.getElementById("move-modal-delete-section").classList.add("hidden");
@@ -2007,7 +2013,7 @@
 
             let hasAnySlot = false;
             ['friday', 'saturday', 'sunday'].forEach(day => {
-                const daySlots = getSortedSlots(data.slots[day] || []);
+                const daySlots = getSlotsForWeek(data.slots[day], currentSelectedWeek);
                 if (daySlots.length === 0) return;
                 hasAnySlot = true;
 
@@ -2076,6 +2082,10 @@
         function findStudentByAnchor(teacherName, students, name, anchorSlotId) {
             const candidates = students.filter(s => s.name === name);
             if (candidates.length <= 1) return candidates[0] || null;
+            if (anchorSlotId === UNASSIGNED_SLOT) {
+                const found = candidates.find(s => isVisibleInWeek(s, currentSelectedWeek) && isUnassignedInWeek(teacherName, s, currentSelectedWeek));
+                if (found) return found;
+            }
             if (anchorSlotId) {
                 const anchored = candidates.find(s => getEffectiveSlotIds(teacherName, s, currentSelectedWeek).includes(anchorSlotId));
                 if (anchored) return anchored;
@@ -2312,6 +2322,7 @@
             const teacherName = moveSelectedStudents[0].teacherName;
 
             moveSelectedStudents.forEach(({ name, slotId }) => {
+                if (slotId === UNASSIGNED_SLOT) return; // 미배정 칸에는 출석 기록이 없음
                 const sid = resolveAttendanceSid(name, slotId);
                 const rec = getStudentRecord(name, slotId, sid);
                 rec.status = '결석';
@@ -2508,6 +2519,88 @@
             return [...slotsArray].sort((a, b) => parseSlotTime(a.title) - parseSlotTime(b.title));
         }
 
+        // ===== 시간대 박스의 주차별 이력 =====
+        // slot = { id, title(최신 이름), fromWeek?(이 주차부터), toWeek?(이 주차까지), titles?: [{ toWeek, title }](옛 이름) }
+        // 박스를 지워도 데이터에서 빼지 않고 toWeek만 기록한다. 지난 주차 출석부는 그대로, 학생 데이터도 건드리지 않는다.
+        function isSlotActiveIn(slot, weekKey) {
+            return (!slot.fromWeek || weekKey >= slot.fromWeek) && (!slot.toWeek || weekKey <= slot.toWeek);
+        }
+        function getSlotTitleIn(slot, weekKey) {
+            const old = (slot.titles || []).filter(t => weekKey <= t.toWeek).sort((a, b) => a.toWeek < b.toWeek ? -1 : 1)[0];
+            return old ? old.title : slot.title;
+        }
+        // 화면 표시용 사본(저장하면 안 됨): 그 주차에 있는 박스만, 그 주차의 이름으로
+        function getSlotsForWeek(slots, weekKey) {
+            return getSortedSlots((slots || []).filter(sl => isSlotActiveIn(sl, weekKey)).map(sl => ({ ...sl, title: getSlotTitleIn(sl, weekKey) })));
+        }
+        // 이름 변경: weekKey부터 새 이름, 그 전 주차(prevWeek까지)는 옛 이름. allWeeks면 이력을 지우고 전체 변경(오타 수정).
+        function applySlotRename(slot, title, weekKey, prevWeek, allWeeks) {
+            if (allWeeks || !prevWeek || (slot.fromWeek && weekKey <= slot.fromWeek)) {
+                if (allWeeks) delete slot.titles;
+                else if (slot.titles) slot.titles = slot.titles.filter(t => t.toWeek < weekKey);
+                slot.title = title;
+                return;
+            }
+            const before = getSlotTitleIn(slot, prevWeek);
+            slot.titles = (slot.titles || []).filter(t => t.toWeek < prevWeek).concat([{ toWeek: prevWeek, title: before }]);
+            slot.title = title;
+        }
+
+        // ===== 미배정: 듣던 박스가 없어져서 그 주차에 갈 박스가 하나도 없는 학생 =====
+        const UNASSIGNED_SLOT = '__unassigned__';
+        function getTeacherSlotMap(teacherName) {
+            const slots = (teacherDataStore[teacherName] && teacherDataStore[teacherName].slots) || {};
+            const map = {};
+            ['friday', 'saturday', 'sunday'].forEach(day => (slots[day] || []).forEach(sl => { map[sl.id] = sl; }));
+            return map;
+        }
+        function isUnassignedInWeek(teacherName, student, weekKey, slotMap) {
+            const map = slotMap || getTeacherSlotMap(teacherName);
+            const ids = getEffectiveSlotIds(teacherName, student, weekKey);
+            if (ids.some(id => map[id] && isSlotActiveIn(map[id], weekKey))) return false;
+            return ids.some(id => map[id] && map[id].toWeek && weekKey > map[id].toWeek);
+        }
+        function getUnassignedStudents(teacherName) {
+            const map = getTeacherSlotMap(teacherName);
+            return getRosterWithPast(teacherName)
+                .filter(s => isVisibleInWeek(s, currentSelectedWeek) && isUnassignedInWeek(teacherName, s, currentSelectedWeek, map))
+                .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+        }
+        function renderUnassignedPanel(teacherNames) {
+            const panel = document.getElementById("unassigned-panel");
+            if (!panel) return;
+            const groups = teacherNames.map(tName => ({ tName, list: getUnassignedStudents(tName) })).filter(g => g.list.length > 0);
+            panel.classList.toggle("hidden", groups.length === 0);
+            panel.innerHTML = groups.map(({ tName, list }) => {
+                const map = getTeacherSlotMap(tName);
+                const cards = list.map(s => {
+                    const before = getEffectiveSlotIds(tName, s, currentSelectedWeek).map(id => map[id]).filter(sl => sl && sl.toWeek)
+                        .map(sl => getSlotTitleIn(sl, sl.toWeek)).join(', ');
+                    return `
+                        <div class="student-block flex items-center gap-2 p-2 rounded-lg border border-amber-200 bg-white shadow-sm hover:border-primary" data-student-name="${s.name}" data-teacher-name="${tName}" data-slot-id="${UNASSIGNED_SLOT}" onclick="handleStudentBlockClick(event, '${s.name}', '${tName}', '${UNASSIGNED_SLOT}')" ondblclick="openMoveModal('${s.name}', '${tName}', '${UNASSIGNED_SLOT}')" title="더블클릭하면 시간표를 지정할 수 있습니다">
+                            <div class="shrink-0"><span class="font-bold text-xs text-zinc-900">${s.name}</span> <span class="text-[10px] text-zinc-500">(${s.school})</span></div>
+                            <div class="flex-1 min-w-0 truncate text-[10px] text-zinc-400">이전: ${escapeHtml(before)}</div>
+                            <button onclick="openMoveModal('${s.name}', '${tName}', '${UNASSIGNED_SLOT}')" class="shrink-0 px-2 py-0.5 text-[11px] rounded bg-zinc-100 text-zinc-600 font-semibold">지정</button>
+                        </div>`;
+                }).join("");
+                return `
+                    <div class="bg-amber-50 p-5 rounded-2xl shadow-sm border border-amber-200">
+                        <div class="flex justify-between items-center mb-3 gap-2">
+                            <h3 class="text-amber-700 font-extrabold text-sm md:text-base">[${tName}T] 미배정 <span class="font-semibold">(${list.length}명)</span></h3>
+                            <button onclick="openMoveModalForUnassigned('${tName}')" class="text-xs bg-white border border-amber-200 hover:border-primary text-zinc-700 px-3 py-1.5 rounded-lg font-semibold transition">전원 한 번에 지정</button>
+                        </div>
+                        <div class="grid gap-1.5 md:grid-cols-2 xl:grid-cols-3">${cards}</div>
+                    </div>`;
+            }).join("");
+        }
+        function openMoveModalForUnassigned(teacherName) {
+            const keys = Array.from(new Set(getUnassignedStudents(teacherName).filter(s => !s.__projected).map(overrideKey)));
+            if (keys.length === 0) return;
+            const anchors = {};
+            keys.forEach(k => { anchors[k] = [UNASSIGNED_SLOT]; });
+            openMoveModalMulti(teacherName, keys, anchors);
+        }
+
         function initDefaultTeacherData(teacherName) {
             teacherDataStore[teacherName] = {
                 slots: { friday: [], saturday: [], sunday: [] },
@@ -2665,7 +2758,7 @@
                 filteredTeacherNames.forEach(tName => {
                     if (!teacherDataStore[tName]) initDefaultTeacherData(tName);
                     const tData = teacherDataStore[tName];
-                    const daySlots = getSortedSlots(tData.slots[day] || []);
+                    const daySlots = getSlotsForWeek(tData.slots[day], currentSelectedWeek);
                     if (daySlots.length > 0) {
                         teacherColumns.push({ tName, daySlots, tData });
                     }
@@ -2752,6 +2845,7 @@
                 if (newScrollEl && prevScrollLeft) newScrollEl.scrollLeft = prevScrollLeft;
             });
 
+            renderUnassignedPanel(filteredTeacherNames);
             applyAttendanceSearchFilter();
         }
 
@@ -2769,7 +2863,7 @@
                 const prevScrollEl = rowContainer.querySelector('.horizontal-scroll-container');
                 const prevScrollLeft = prevScrollEl ? prevScrollEl.scrollLeft : 0;
                 rowContainer.innerHTML = "";
-                const daySlots = getSortedSlots(data.slots[day] || []);
+                const daySlots = getSlotsForWeek(data.slots[day], currentSelectedWeek);
 
                 if (daySlots.length === 0) {
                     rowContainer.innerHTML = '<div class="text-xs text-zinc-400 py-4 text-center w-full">등록된 시간대가 없습니다.</div>';
@@ -2836,6 +2930,7 @@
                 if (newScrollEl && prevScrollLeft) newScrollEl.scrollLeft = prevScrollLeft;
             });
 
+            renderUnassignedPanel([teacherName]);
             applyAttendanceSearchFilter();
         }
 
@@ -2959,7 +3054,7 @@
                     const tData = teacherDataStore[tName];
                     if (!tData) return;
                     ['friday', 'saturday', 'sunday'].forEach((day, dIdx) => {
-                        getSortedSlots(tData.slots[day] || []).forEach(slot => {
+                        getSlotsForWeek(tData.slots[day], currentSelectedWeek).forEach(slot => {
                             getRosterWithPast(tName).forEach(s => {
                                 if (!isVisibleInWeek(s, currentSelectedWeek)) return;
                                 if (!getEffectiveSlotIds(tName, s, currentSelectedWeek).includes(slot.id)) return;
@@ -3251,8 +3346,11 @@
                 return;
             }
 
-            const existingSlotIds = new Set(['friday', 'saturday', 'sunday'].flatMap(day => (data.slots[day] || []).map(sl => sl.id)));
-            const slotIds = getStudentSlotIds(student).filter(id => existingSlotIds.has(id));
+            const slotMap = getTeacherSlotMap(teacherName);
+            const thisWeek = computeWeekKeyForDate(new Date());
+            const knownIds = getStudentSlotIds(student).filter(id => slotMap[id]);
+            const activeIds = knownIds.filter(id => isSlotActiveIn(slotMap[id], thisWeek));
+            const slotIds = activeIds.length ? activeIds : knownIds; // 쓰던 박스가 모두 종료됐으면 복귀 후 '미배정'에 표시
             if (slotIds.length === 0) {
                 alert(`${student.name} 학생이 쓰던 시간대 박스가 모두 없어져서 복귀시킬 수 없습니다. 원생 신규 등록으로 다시 등록해주세요.`);
                 return;
@@ -3381,7 +3479,7 @@
                 return;
             }
             const data = teacherDataStore[currentTeacher];
-            const hasAnySlot = ['friday', 'saturday', 'sunday'].some(day => (data.slots[day] || []).length > 0);
+            const hasAnySlot = ['friday', 'saturday', 'sunday'].some(day => getSlotsForWeek(data.slots[day], currentSelectedWeek).length > 0);
             if (!hasAnySlot) {
                 alert("먼저 출석부 탭에서 시간대 박스를 하나 이상 생성해주세요!");
                 return;
@@ -3492,7 +3590,16 @@
             const registeredAt = getFormattedDate(registeredDateObj);
             const firstWeekKey = computeWeekKeyForDate(registeredDateObj);
 
-            const chosenIds = Array.from(document.querySelectorAll('.student-modal-slot-checkbox:checked')).map(cb => cb.value);
+            const boxes = Array.from(document.querySelectorAll('.student-modal-slot-checkbox'));
+            const chosenIds = boxes.filter(cb => cb.checked).map(cb => cb.value);
+            if (studentModalMode === 'edit' && !isStudentModalTransfer()) {
+                const target = data.students[studentModalEditIndex];
+                const currentIds = target ? getStudentSlotIds(target) : [];
+                const offered = boxes.map(cb => cb.value);
+                const hidden = currentIds.filter(id => !offered.includes(id));
+                // 보이던 박스를 전부 해제한 경우는 기존처럼 막고, 원래 보이는 박스가 없던(미배정) 학생은 정보만 수정할 수 있게 둔다.
+                if (chosenIds.length > 0 || !currentIds.some(id => offered.includes(id))) chosenIds.push(...hidden);
+            }
             if (chosenIds.length === 0) {
                 alert("최소 1개 이상의 시간표를 선택해주세요.");
                 return;
@@ -3576,12 +3683,13 @@
             listContainer.innerHTML = "";
             if (!data) return;
             const student = (studentModalMode === 'edit' && !transferring) ? teacherDataStore[studentModalTeacherName].students[studentModalEditIndex] : null;
+            const slotWeek = transferring ? getTransferWeekKeys().effectiveWeekKey : currentSelectedWeek;
             const currentSlotIds = student ? getStudentSlotIds(student) : [];
             const dayNameKo = { friday: '금요일', saturday: '토요일', sunday: '일요일' };
 
             let hasAnySlot = false;
             ['friday', 'saturday', 'sunday'].forEach(day => {
-                const daySlots = getSortedSlots(data.slots[day] || []);
+                const daySlots = getSlotsForWeek(data.slots[day], slotWeek);
                 if (daySlots.length === 0) return;
                 hasAnySlot = true;
 
@@ -3650,6 +3758,9 @@
 
         function updateStudentModalTransferHint() {
             const { effectiveWeekKey, prevWeekKey } = getTransferWeekKeys();
+            const checked = Array.from(document.querySelectorAll('.student-modal-slot-checkbox:checked')).map(cb => cb.value);
+            renderStudentModalSlotList();
+            document.querySelectorAll('.student-modal-slot-checkbox').forEach(cb => { cb.checked = checked.includes(cb.value); });
             document.getElementById("student-modal-transfer-hint").innerText =
                 `${prevWeekKey}까지는 ${studentModalTeacherName}T 출석부(기록 유지), ${effectiveWeekKey}부터는 새 담당 강사 출석부에 표시됩니다.`;
         }
@@ -4259,7 +4370,7 @@
             const slotId = key.slice(sepIdx + 2);
             const tData = teacherDataStore[tName];
             if (!tData) return null;
-            const slot = (tData.slots[day] || []).find(s => s.id === slotId);
+            const slot = getSlotsForWeek(tData.slots[day], currentSelectedWeek).find(s => s.id === slotId);
             if (!slot) return null;
             return buildClassroomSlotInfo(tName, slot);
         }
@@ -4270,7 +4381,7 @@
             orderedTeacherNames.forEach(tName => {
                 const tData = teacherDataStore[tName];
                 if (!tData) return;
-                const daySlots = tData.slots[day] || [];
+                const daySlots = getSlotsForWeek(tData.slots[day], currentSelectedWeek);
                 daySlots.forEach(slot => {
                     list.push(buildClassroomSlotInfo(tName, slot));
                 });
@@ -4662,7 +4773,12 @@
             const slot = (mode === 'edit') ? teacherDataStore[teacherName].slots[dayKey].find(s => s.id === slotId) : null;
 
             document.getElementById("slot-modal-title").innerText = mode === 'edit' ? "시간대 박스 수정" : "시간대 박스 추가";
-            document.getElementById("slot-modal-title-input").value = slot ? slot.title : "";
+            document.getElementById("slot-modal-title-input").value = slot ? getSlotTitleIn(slot, currentSelectedWeek) : "";
+            document.getElementById("slot-modal-all-weeks").checked = false;
+            document.getElementById("slot-modal-all-weeks-label").innerText = mode === 'edit' ? "지난 주차 이름도 함께 바꾸기 (오타 수정)" : "지난 주차에도 추가";
+            document.getElementById("slot-modal-week-hint").innerText = mode === 'edit'
+                ? `체크하지 않으면 ${currentSelectedWeek}부터 새 이름이 적용됩니다. 삭제해도 ${currentSelectedWeek}부터만 사라집니다.`
+                : `체크하지 않으면 ${currentSelectedWeek}부터 생깁니다.`;
             document.getElementById("slot-modal-delete-section").classList.toggle("hidden", mode !== 'edit');
             document.getElementById("slot-modal-day-section").classList.toggle("hidden", mode !== 'add');
             document.getElementById("slot-modal-day-select").value = dayKey || "friday";
@@ -4688,36 +4804,28 @@
                 return;
             }
 
+            const allWeeks = document.getElementById("slot-modal-all-weeks").checked;
+            const week = currentSelectedWeek, prevWeek = prevWeekKeyOf(week);
             let applyPatch;
             if (slotModalMode === 'add') {
                 if (!teacherDataStore[teacherName]) initDefaultTeacherData(teacherName);
                 const newId = 'slot-' + dayKey + '-' + Date.now();
-                teacherDataStore[teacherName].slots[dayKey].push({ id: newId, title: title });
-                applyPatch = (store) => { opSlotAdd(store, teacherName, dayKey, { id: newId, title }); };
+                const newSlot = allWeeks ? { id: newId, title } : { id: newId, title, fromWeek: week };
+                teacherDataStore[teacherName].slots[dayKey].push({ ...newSlot });
+                applyPatch = (store) => { opSlotAdd(store, teacherName, dayKey, newSlot); };
             } else if (slotModalMode === 'edit') {
                 const data = teacherDataStore[teacherName];
                 const slot = data.slots[dayKey].find(s => s.id === slotModalSlotId);
                 if (!slot) return;
-                slot.title = title;
+                if (!allWeeks && title === getSlotTitleIn(slot, week)) { closeSlotModal(); return; }
+                applySlotRename(slot, title, week, prevWeek, allWeeks);
                 const slotId = slotModalSlotId;
-                applyPatch = (store) => { opSlotRename(store, teacherName, dayKey, slotId, title); };
+                applyPatch = (store) => { opSlotRename(store, teacherName, dayKey, slotId, title, week, prevWeek, allWeeks); };
             }
 
             renderFullApp(teacherName);
             saveStoreOp(applyPatch);
             closeSlotModal();
-        }
-
-        // 슬롯(반) 삭제 로직을 로컬 데이터와 서버 최신본 양쪽에 동일하게 적용하기 위한 공통 함수.
-        // slotId는 고유하므로 이 로직은 어떤 시점의 데이터에 적용해도 결과가 같다(재적용 안전).
-        function applySlotDeletion(data, dayKey, slotId) {
-            data.slots[dayKey] = data.slots[dayKey].filter(s => s.id !== slotId);
-            data.students.forEach(s => {
-                const ids = getStudentSlotIds(s).filter(id => id !== slotId);
-                s.slotIds = ids;
-                delete s.slotId;
-            });
-            data.students = data.students.filter(s => s.slotIds.length > 0);
         }
 
         function deleteSlotModalItem() {
@@ -4728,17 +4836,13 @@
             const slot = data.slots[dayKey].find(s => s.id === slotId);
             if (!slot) return;
 
-            if (!confirm(`정말 "${slot.title}" 박스를 삭제하시겠습니까?\n이 시간대에만 등록된 학생은 목록에서 함께 퇴장 되고, 다른 시간표에는 등록된 학생은 그 시간표에 그대로 남습니다.`)) return;
+            const week = currentSelectedWeek;
+            const lastWeek = prevWeekKeyOf(week);
+            if (!confirm(`"${getSlotTitleIn(slot, week)}" 박스를 ${week}부터 삭제하시겠습니까?\n\n지난 주차 출석부에는 박스와 기록이 그대로 남습니다.\n학생은 퇴원되지 않으며, 다른 시간표가 없는 학생은 '미배정'에 표시됩니다.`)) return;
 
-            applySlotDeletion(data, dayKey, slotId);
-            // 삭제된 반이 강의실에 배정되어 있었다면 배정 정보도 함께 정리
-            const classroomKey = `${teacherName}::${slotId}`;
-            if (classroomAssignments[dayKey] && classroomAssignments[dayKey][classroomKey]) {
-                delete classroomAssignments[dayKey][classroomKey];
-                saveClassroomAssignment(dayKey, classroomKey);
-            }
+            slot.toWeek = lastWeek;
             renderFullApp(teacherName);
-            saveStoreOp((store) => { opSlotDelete(store, teacherName, dayKey, slotId); });
+            saveStoreOp((store) => { opSlotDelete(store, teacherName, dayKey, slotId, lastWeek); });
             closeSlotModal();
         }
 

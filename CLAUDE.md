@@ -47,6 +47,7 @@ curl -s -X PATCH "https://haaiwbjdlqwrfrvsurxi.supabase.co/rest/v1/app_data?id=e
 `data[강사이름] = { slots: {...}, students: [...] }`
 
 - `slots.{friday|saturday|sunday}` = `[{ id: "slot-<요일>-<타임스탬프>", title: "학교 (시간)" }]`. title에 "청람중3 / 가현중3"처럼 여러 학교가 한 슬롯에 같이 있는 경우가 있음 — 그 슬롯을 공유하는 서로 다른 학교 학생들이 존재한다는 뜻.
+- **박스의 주차별 이력**: 박스에 `fromWeek?`(이 주차부터)·`toWeek?`(이 주차까지)·`titles?: [{toWeek, title}]`(옛 이름)를 둔다. 박스를 **데이터에서 지우지 말 것** — 삭제는 `toWeek` 기록이고 학생 `slotIds`는 그대로 둔다. 화면은 `getSlotsForWeek`를 쓴다. 듣던 박스가 모두 종료된 학생은 그 주차 '미배정'에 표시. 미니윤철 `matching-logic.js`의 `currentSlots`도 같은 규칙.
 - `students[]` 각 원소:
   - `name`, `phone`, `school`, `parentPhone`
   - `slotId`(단일, 옛날 형식) 또는 `slotIds`(배열, 최신 형식) — 학생이 배정된 시간표 슬롯
