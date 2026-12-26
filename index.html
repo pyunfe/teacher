@@ -568,6 +568,8 @@
         var currentSelectedWeek = "";
         var teacherDataStore = {};
         var attendanceRecords = {};
+        // 출석은 app_data에 주차마다 한 row(id='attendance:<주차key>')로 저장한다. 체크 한 번에 그 주차만 주고받기 위함(전송량 절감).
+        const ATTENDANCE_ROW_PREFIX = 'attendance:';
         // 시간대 박스별 자유 메모(주차별). 구조: { [주차key]: { "강사명::슬롯id": "메모 텍스트" } }
         var slotFreeMemos = {};
         var globalReservations = [];
@@ -672,9 +674,10 @@
                 }
                 if (data && data.length > 0) {
                     const rowStore = data.find(r => r.id === 'studentStore');
+                    const loadedAttendance = {};
                     data.forEach(row => {
+                        if (row.id.startsWith(ATTENDANCE_ROW_PREFIX)) loadedAttendance[row.id.slice(ATTENDANCE_ROW_PREFIX.length)] = row.data || {};
                         if (row.id === 'teacherDataStore') teacherDataStore = resolveTeacherData(row.data, rowStore && rowStore.data);
-                        if (row.id === 'attendanceRecords') attendanceRecords = row.data;
                         if (row.id === 'slotFreeMemos') slotFreeMemos = row.data || {};
                         if (row.id === 'globalReservations') globalReservations = row.data;
                         if (row.id === 'weeklyOverrides') weeklyOverrides = row.data;
@@ -687,6 +690,7 @@
                             };
                         }
                     });
+                    attendanceRecords = loadedAttendance;
                     normalizeSids();
                 }
                 return true;
@@ -1145,14 +1149,29 @@
         }
         // ===== /3단계 연산 =====
 
+        // 전체 주차의 출석을 서버에서 다시 읽는다(학생 완전 제거처럼 과거 주차까지 손댈 때만).
+        async function fetchAllAttendanceStrict() {
+            if (!supabaseClient) return attendanceRecords;
+            let res;
+            try {
+                res = await supabaseClient.from('app_data').select('id,data').like('id', ATTENDANCE_ROW_PREFIX + '%');
+            } catch (err) {
+                throw makeRemoteReadError('attendanceRecords', err);
+            }
+            if (res.error) throw makeRemoteReadError('attendanceRecords', res.error);
+            const all = {};
+            (res.data || []).forEach(row => { all[row.id.slice(ATTENDANCE_ROW_PREFIX.length)] = row.data || {}; });
+            return all;
+        }
+
         // 출석 상태/비고 한 칸(주차+학생+시간대 단위)만 최신본 위에 얹어서 저장
         async function saveAttendanceRecord(weekKey, recordKey, recordValue) {
             return enqueueSave('attendanceRecords', async () => {
-                const remote = await fetchLatestRemoteDataStrict('attendanceRecords');
-                if (remote) attendanceRecords = remote;
+                const remote = await fetchLatestRemoteDataStrict(ATTENDANCE_ROW_PREFIX + weekKey);
+                if (remote) attendanceRecords[weekKey] = remote;
                 if (!attendanceRecords[weekKey]) attendanceRecords[weekKey] = {};
                 attendanceRecords[weekKey][recordKey] = recordValue;
-                await saveDataToSupabase('attendanceRecords', attendanceRecords);
+                await saveDataToSupabase(ATTENDANCE_ROW_PREFIX + weekKey, attendanceRecords[weekKey]);
                 refreshCurrentViewSafely();
             });
         }
@@ -1217,11 +1236,12 @@
             });
 
             await enqueueSave('attendanceRecords', async () => {
-                const remoteAttendance = await fetchLatestRemoteDataStrict('attendanceRecords');
-                if (remoteAttendance) attendanceRecords = remoteAttendance;
+                attendanceRecords = await fetchAllAttendanceStrict();
+                const changedWeeks = [];
                 Object.keys(attendanceRecords).forEach(weekKey => {
                     const weekRecords = attendanceRecords[weekKey];
                     if (!weekRecords) return;
+                    const countBefore = Object.keys(weekRecords).length;
                     Object.keys(weekRecords).forEach(key => {
                         if (key === studentName) {
                             delete weekRecords[key];
@@ -1235,8 +1255,9 @@
                             delete weekRecords[key];
                         }
                     });
+                    if (Object.keys(weekRecords).length !== countBefore) changedWeeks.push(weekKey);
                 });
-                await saveDataToSupabase('attendanceRecords', attendanceRecords);
+                for (const weekKey of changedWeeks) await saveDataToSupabase(ATTENDANCE_ROW_PREFIX + weekKey, attendanceRecords[weekKey]);
             });
 
             await enqueueSave('weeklyOverrides', async () => {
@@ -1424,7 +1445,8 @@
             if (realtimeChannel) return;
             realtimeChannel = supabaseClient
                 .channel('app_data_sync')
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_data' }, handleRealtimeAppDataChange)
+                // studentStore(사본)는 화면에서 쓰지 않으므로 받지 않는다(전송량 절감).
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_data', filter: 'id=neq.studentStore' }, handleRealtimeAppDataChange)
                 .subscribe();
         }
 
@@ -1433,7 +1455,7 @@
             if (!row || !row.id) return;
 
             if (row.id === 'teacherDataStore') { teacherDataStore = row.data || {}; normalizeSids(); }
-            else if (row.id === 'attendanceRecords') attendanceRecords = row.data || {};
+            else if (row.id.startsWith(ATTENDANCE_ROW_PREFIX)) attendanceRecords[row.id.slice(ATTENDANCE_ROW_PREFIX.length)] = row.data || {};
             else if (row.id === 'slotFreeMemos') slotFreeMemos = row.data || {};
             else if (row.id === 'globalReservations') globalReservations = row.data || [];
             else if (row.id === 'weeklyOverrides') weeklyOverrides = row.data || {};

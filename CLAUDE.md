@@ -16,7 +16,7 @@
 - anon key: index.html의 `SUPABASE_ANON_KEY` (line 503 부근)에 있음 — 이걸로 REST API 직접 조회/수정 가능
 - 테이블: `app_data` (컬럼: `id`, `data`, `updated_at`). row 하나에 큰 JSON 덩어리 하나씩 통째로 들어있음:
   - `id = 'teacherDataStore'` → 강사별 학생/시간표
-  - `id = 'attendanceRecords'` → 주차별 출석 기록
+  - `id = 'attendance:<주차key>'`(예: `attendance:2026-12-26 주차`) → 그 주차의 출석 기록 `{ 기록키: {...} }`. 전송량 때문에 주차별로 나눔(2026-12-26) — 한 row로 다시 합치지 말 것
   - `id = 'weeklyOverrides'` → 주차별 임시 시간표 이동
   - `id = 'slotFreeMemos'`, `'globalReservations'`, `'smsTemplates'`, `'classroomAssignments'` 등도 같은 방식
 
