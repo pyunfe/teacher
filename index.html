@@ -3548,8 +3548,8 @@
             document.getElementById("student-modal-school").value = student ? student.school : "";
             document.getElementById("student-modal-phone").value = student ? (student.phone || "") : "";
             document.getElementById("student-modal-parent-phone").value = student ? (student.parentPhone || "") : "";
-            // 등록일: 기존 값이 있으면 그대로, 없으면(과거에 등록일 없이 들어간 학생/신규 등록) 오늘 날짜를 기본값으로 채워줌
-            document.getElementById("student-modal-registered-at").value = (student && student.registeredAt) ? student.registeredAt : getFormattedDate(new Date());
+            // 등록일: 수정 모드는 기존 값 그대로(없으면 빈칸 — 오늘로 채우면 재원생이 신규로 표시됨), 신규 등록만 오늘 날짜가 기본값
+            document.getElementById("student-modal-registered-at").value = mode === 'edit' ? (student.registeredAt || '') : getFormattedDate(new Date());
 
             // 담당 강사 칸: 수정 모드에서만 노출. 다른 강사를 고르면 변경 적용일 + 그 강사의 시간표 목록으로 바뀜.
             const teacherSection = document.getElementById("student-modal-teacher-section");
@@ -3640,12 +3640,15 @@
                 const student = data.students[studentModalEditIndex];
                 if (!student) return;
                 const oldKeyForEdit = overrideKey(student);
+                // 등록일 칸이 비어 있으면 기존 값(없으면 없는 그대로)을 유지한다.
+                const editRegisteredAt = registeredAtInput ? registeredAt : student.registeredAt;
+                const editFirstWeekKey = registeredAtInput ? firstWeekKey : (student.firstWeekKey || null);
                 const effWeek = currentSelectedWeek, prevWk = prevWeekKeyOf(effWeek);
-                applyStudentEditToRecord(student, teacherName, { name, school, phone, parentPhone, slotIds: chosenIds, registeredAt, firstWeekKey }, effWeek);
+                applyStudentEditToRecord(student, teacherName, { name, school, phone, parentPhone, slotIds: chosenIds, registeredAt: editRegisteredAt, firstWeekKey: editFirstWeekKey }, effWeek);
 
                 const editRef = { sid: student.sid, teacher: teacherName, key: oldKeyForEdit, deleted: false };
                 applyPatch = (store) => {
-                    opEditStudent(store, editRef, { name, school, phone, parentPhone, slotIds: chosenIds, registeredAt, firstWeekKey, effectiveWeek: effWeek, prevWeek: prevWk });
+                    opEditStudent(store, editRef, { name, school, phone, parentPhone, slotIds: chosenIds, registeredAt: editRegisteredAt, firstWeekKey: editFirstWeekKey, effectiveWeek: effWeek, prevWeek: prevWk });
                 };
             } else if (studentModalAddType === 'existing') {
                 // 재원: 등록일 개념이 없는 기존 학생과 동일하게 firstWeekKey/registeredAt을 넣지 않음 -> 모든 주차에 항상 표시
