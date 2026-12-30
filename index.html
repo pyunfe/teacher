@@ -5054,6 +5054,18 @@
             return '<span class="' + (n ? 'text-[#b91c1c]' : 'text-zinc-700') + '">' + left.toLocaleString('ko-KR') + '원</span>';
         }
 
+        // 별싸시: 아래 학교 학생은 2027-01-11(월) 주부터 명단에 나온다 (그 전 주 표에서는 숨김).
+        var SP_LATE_FROM = '2027-01-11';
+        var SP_LATE_SCHOOLS = ['청람중', '청호중', '경연중', '해원중', '신현중', '신현여중', '가정고'];
+        function spIsLateSchool(school) {
+            var s = String(school || '').replace(/\s/g, '').replace('여자중', '여중').replace('중학교', '중').replace('고등학교', '고');
+            return SP_LATE_SCHOOLS.some(function (n) { return s.indexOf(n) === 0; });
+        }
+        function spNoteRows(lec, rows, monday) {
+            if (!rows || monday >= SP_LATE_FROM || String(lec.title || '').replace(/\s/g, '').indexOf('별을보며') < 0) return rows;
+            return rows.filter(function (x) { return !spIsLateSchool(x.school); });
+        }
+
         function spNoteVisible() {
             var t = spTargetTeacher();
             return spNoteLecs.filter(function (l) { return !t || spNormTeacher(l.instructor) === t; });
@@ -5078,6 +5090,7 @@
                 var days = [0, 1, 2, 3, 4].map(function (i) { return spAddDays(wk, i); });
                 var rows = spNoteData[l.id];
                 if (rows === undefined) spNoteLoad(l.id, m[1], m[2]);
+                rows = spNoteRows(l, rows, wk);
                 var head = days.map(function (d) {
                     var out = d < m[1] || d > m[2];
                     return '<th class="border border-zinc-200 px-2 py-2 text-xs font-bold ' + (d === today ? 'bg-primary text-white' : out ? 'bg-zinc-100 text-zinc-400' : 'bg-zinc-50 text-zinc-700') + '" style="min-width:120px">' + spFmtDate(d) + '</th>';
