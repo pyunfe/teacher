@@ -3276,7 +3276,7 @@
                 : items.map(({ tName, s, slot, rec }) => {
                     const isNewThisWeek = isNewInWeek(s, currentSelectedWeek);
                     return `
-                        <div class="rounded-lg border border-zinc-200 bg-white shadow-sm p-2">
+                        <div class="rounded-lg border border-zinc-200 bg-white shadow-sm p-2" data-call-card data-phone="${escapeHtml(s.phone || '')}" data-parent-phone="${escapeHtml(s.parentPhone || '')}">
                             <div class="text-[10px] text-zinc-400 truncate mb-1"><span class="text-primary font-bold">[${tName}T]</span> ${escapeHtml(slot.title)}</div>
                             <div class="flex items-center">
                                 <div class="w-24 shrink-0 truncate mr-1.5">
@@ -3299,16 +3299,73 @@
 
             const filterEl = document.getElementById("call-popup-filter");
             const listEl = document.getElementById("call-popup-list");
+            bindCallPhoneTip();
             const html = filterHtml + "||" + listHtml;
             if (!force && html === callPopupLastHtml) return;
             callPopupLastHtml = html;
             const prevScroll = listEl.scrollTop;
             filterEl.innerHTML = filterHtml;
+            hideCallPhoneTip();
             listEl.innerHTML = listHtml;
             listEl.scrollTop = prevScroll;
         }
 
+        // 학생 블록에 커서를 올리면 학생·학부모 번호 말풍선 표시
+        // (목록의 스크롤 영역에 잘리지 않고 팝업의 zoom도 안 받도록 body에 붙임)
+        function hideCallPhoneTip() {
+            const tip = document.getElementById("call-phone-tip");
+            if (tip) tip.remove();
+        }
+
+        function showCallPhoneTip(card) {
+            hideCallPhoneTip();
+            const tip = document.createElement("div");
+            tip.id = "call-phone-tip";
+            tip.className = "fixed z-50 pointer-events-none bg-zinc-900 text-white text-sm rounded-xl shadow-xl px-3 py-2 whitespace-nowrap";
+            [['학생', card.dataset.phone], ['학부모', card.dataset.parentPhone]].forEach(([label, phone]) => {
+                const row = document.createElement("div");
+                row.className = "flex items-center justify-between space-x-3";
+                row.innerHTML = `<span class="text-zinc-400 text-xs">${label}</span><span class="font-bold">${escapeHtml(phone || '번호 없음')}</span>`;
+                tip.appendChild(row);
+            });
+            const tail = document.createElement("div");
+            tail.className = "absolute w-2.5 h-2.5 bg-zinc-900 rotate-45";
+            tip.appendChild(tail);
+            document.body.appendChild(tip);
+
+            // 기본은 블록 왼쪽, 화면이 좁아 자리가 없으면 블록 위
+            const c = card.getBoundingClientRect();
+            const w = tip.offsetWidth, h = tip.offsetHeight;
+            if (c.left - w - 16 >= 0) {
+                tip.style.left = `${c.left - w - 16}px`;
+                tip.style.top = `${c.top + c.height / 2 - h / 2}px`;
+                tail.style.right = "-5px";
+                tail.style.top = `${h / 2 - 5}px`;
+            } else {
+                tip.style.left = `${Math.max(8, c.left + c.width / 2 - w / 2)}px`;
+                tip.style.top = `${c.top - h - 8}px`;
+                tail.style.left = `${w / 2 - 5}px`;
+                tail.style.bottom = "-5px";
+            }
+        }
+
+        function bindCallPhoneTip() {
+            const listEl = document.getElementById("call-popup-list");
+            if (listEl.dataset.tipBound) return;
+            listEl.dataset.tipBound = "1";
+            listEl.addEventListener("mouseover", e => {
+                const card = e.target.closest('[data-call-card]');
+                if (card && !card.contains(e.relatedTarget)) showCallPhoneTip(card);
+            });
+            listEl.addEventListener("mouseout", e => {
+                const card = e.target.closest('[data-call-card]');
+                if (card && !card.contains(e.relatedTarget)) hideCallPhoneTip();
+            });
+            listEl.addEventListener("scroll", hideCallPhoneTip);
+        }
+
         function toggleCallPopupMinimized() {
+            hideCallPhoneTip();
             callPopupMinimized = !callPopupMinimized;
             try { localStorage.setItem("guksungCallPopupMin", callPopupMinimized ? "1" : "0"); } catch (err) {}
             callPopupLastHtml = null;
