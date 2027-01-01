@@ -568,9 +568,11 @@
         var currentSelectedWeek = "";
         var teacherDataStore = {};
         var attendanceRecords = {};
-        // 출석은 app_data에 주차마다 한 row(id='attendance:<주차key>')로 저장한다. 체크 한 번에 그 주차만 주고받기 위함(전송량 절감).
-        const ATTENDANCE_ROW_PREFIX = 'attendance:';
+        // 출석은 gs_attendance 표에 한 칸(주차+기록키)마다 한 줄로 저장한다. 체크 한 번에 그 한 줄만 주고받기 위함(전송량 절감).
+        const ATTENDANCE_TABLE = 'gs_attendance';
         // 시간대 박스별 자유 메모(주차별). 구조: { [주차key]: { "강사명::슬롯id": "메모 텍스트" } }
+        // gs_slot_memo 표에 메모 하나마다 한 줄로 저장한다.
+        const SLOT_MEMO_TABLE = 'gs_slot_memo';
         var slotFreeMemos = {};
         var globalReservations = [];
         // 개인별(관리자 1명 + 강사 13명) 문자 템플릿. 구조: { [사람이름]: [ {id, name, content}, ... ] }
@@ -674,11 +676,10 @@
                 }
                 if (data && data.length > 0) {
                     const rowStore = data.find(r => r.id === 'studentStore');
-                    const loadedAttendance = {};
+                    const loadedAttendance = await fetchAllAttendanceStrict();
+                    const loadedSlotMemos = await fetchAllSlotMemosStrict();
                     data.forEach(row => {
-                        if (row.id.startsWith(ATTENDANCE_ROW_PREFIX)) loadedAttendance[row.id.slice(ATTENDANCE_ROW_PREFIX.length)] = row.data || {};
                         if (row.id === 'teacherDataStore') teacherDataStore = resolveTeacherData(row.data, rowStore && rowStore.data);
-                        if (row.id === 'slotFreeMemos') slotFreeMemos = row.data || {};
                         if (row.id === 'globalReservations') globalReservations = row.data;
                         if (row.id === 'weeklyOverrides') weeklyOverrides = row.data;
                         if (row.id === 'smsTemplates') smsTemplates = row.data || {};
@@ -691,6 +692,7 @@
                         }
                     });
                     attendanceRecords = loadedAttendance;
+                    slotFreeMemos = loadedSlotMemos;
                     normalizeSids();
                 }
                 return true;
@@ -1149,41 +1151,81 @@
         }
         // ===== /3단계 연산 =====
 
-        // 전체 주차의 출석을 서버에서 다시 읽는다(학생 완전 제거처럼 과거 주차까지 손댈 때만).
+        // 전체 주차의 출석을 서버에서 읽는다. 반환 구조: { [주차key]: { [기록키]: {status, memo} } }
+        // 표를 그대로 조회하면 1,000줄까지만 오므로 서버 함수로 한 번에 받는다.
         async function fetchAllAttendanceStrict() {
             if (!supabaseClient) return attendanceRecords;
             let res;
             try {
-                res = await supabaseClient.from('app_data').select('id,data').like('id', ATTENDANCE_ROW_PREFIX + '%');
+                res = await supabaseClient.rpc('gs_attendance_all');
             } catch (err) {
                 throw makeRemoteReadError('attendanceRecords', err);
             }
             if (res.error) throw makeRemoteReadError('attendanceRecords', res.error);
-            const all = {};
-            (res.data || []).forEach(row => { all[row.id.slice(ATTENDANCE_ROW_PREFIX.length)] = row.data || {}; });
-            return all;
+            return res.data || {};
         }
 
-        // 출석 상태/비고 한 칸(주차+학생+시간대 단위)만 최신본 위에 얹어서 저장
+        // 출석 상태/비고 한 칸(주차+학생+시간대 단위)만 저장. 다른 칸은 건드리지 않으므로 먼저 읽을 필요가 없다.
         async function saveAttendanceRecord(weekKey, recordKey, recordValue) {
             return enqueueSave('attendanceRecords', async () => {
-                const remote = await fetchLatestRemoteDataStrict(ATTENDANCE_ROW_PREFIX + weekKey);
-                if (remote) attendanceRecords[weekKey] = remote;
                 if (!attendanceRecords[weekKey]) attendanceRecords[weekKey] = {};
                 attendanceRecords[weekKey][recordKey] = recordValue;
-                await saveDataToSupabase(ATTENDANCE_ROW_PREFIX + weekKey, attendanceRecords[weekKey]);
+                if (supabaseClient) {
+                    let res;
+                    try {
+                        res = await supabaseClient.from(ATTENDANCE_TABLE).upsert({
+                            week_key: weekKey,
+                            record_key: recordKey,
+                            data: recordValue,
+                            updated_at: new Date()
+                        });
+                    } catch (err) {
+                        res = { error: err };
+                    }
+                    if (res.error) {
+                        console.error("출석 저장 오류:", res.error);
+                        throw makeRemoteReadError('attendanceRecords', res.error);
+                    }
+                }
                 refreshCurrentViewSafely();
             });
         }
 
-        // 시간대 박스 자유 메모 한 칸(주차+강사+슬롯 단위)만 최신본 위에 얹어서 저장
+        // 전체 주차의 박스 자유 메모를 서버에서 읽는다.
+        async function fetchAllSlotMemosStrict() {
+            if (!supabaseClient) return slotFreeMemos;
+            let res;
+            try {
+                res = await supabaseClient.rpc('gs_slot_memo_all');
+            } catch (err) {
+                throw makeRemoteReadError('slotFreeMemos', err);
+            }
+            if (res.error) throw makeRemoteReadError('slotFreeMemos', res.error);
+            return res.data || {};
+        }
+
+        // 시간대 박스 자유 메모 한 칸(주차+강사+슬롯 단위)만 저장
         async function saveSlotFreeMemo(weekKey, memoKey, memoText) {
             return enqueueSave('slotFreeMemos', async () => {
-                const remote = await fetchLatestRemoteDataStrict('slotFreeMemos');
-                if (remote) slotFreeMemos = remote;
                 if (!slotFreeMemos[weekKey]) slotFreeMemos[weekKey] = {};
                 slotFreeMemos[weekKey][memoKey] = memoText;
-                await saveDataToSupabase('slotFreeMemos', slotFreeMemos);
+                if (supabaseClient) {
+                    let res;
+                    try {
+                        res = await supabaseClient.from(SLOT_MEMO_TABLE).upsert({
+                            week_key: weekKey,
+                            memo_key: memoKey,
+                            memo: memoText,
+                            updated_at: new Date()
+                        });
+                    } catch (err) {
+                        res = { error: err };
+                    }
+                    if (res.error) {
+                        console.error("메모 저장 오류:", res.error);
+                        throw makeRemoteReadError('slotFreeMemos', res.error);
+                    }
+                }
                 refreshCurrentViewSafely();
             });
         }
@@ -1237,14 +1279,17 @@
 
             await enqueueSave('attendanceRecords', async () => {
                 attendanceRecords = await fetchAllAttendanceStrict();
-                const changedWeeks = [];
+                const removedByWeek = {};
                 Object.keys(attendanceRecords).forEach(weekKey => {
                     const weekRecords = attendanceRecords[weekKey];
                     if (!weekRecords) return;
-                    const countBefore = Object.keys(weekRecords).length;
+                    const remove = key => {
+                        delete weekRecords[key];
+                        (removedByWeek[weekKey] = removedByWeek[weekKey] || []).push(key);
+                    };
                     Object.keys(weekRecords).forEach(key => {
                         if (key === studentName) {
-                            delete weekRecords[key];
+                            remove(key);
                             return;
                         }
                         const sep = key.lastIndexOf('__');
@@ -1252,12 +1297,16 @@
                         const keyName = key.slice(0, sep);
                         const keySlotId = key.slice(sep + 2);
                         if ((keyName === studentName || (student.sid && keyName === student.sid)) && ownSlotIds.has(keySlotId)) {
-                            delete weekRecords[key];
+                            remove(key);
                         }
                     });
-                    if (Object.keys(weekRecords).length !== countBefore) changedWeeks.push(weekKey);
                 });
-                for (const weekKey of changedWeeks) await saveDataToSupabase(ATTENDANCE_ROW_PREFIX + weekKey, attendanceRecords[weekKey]);
+                if (!supabaseClient) return;
+                for (const weekKey of Object.keys(removedByWeek)) {
+                    const res = await supabaseClient.from(ATTENDANCE_TABLE).delete()
+                        .eq('week_key', weekKey).in('record_key', removedByWeek[weekKey]);
+                    if (res.error) throw makeRemoteReadError('attendanceRecords', res.error);
+                }
             });
 
             await enqueueSave('weeklyOverrides', async () => {
@@ -1447,7 +1496,42 @@
                 .channel('app_data_sync')
                 // studentStore(사본)는 화면에서 쓰지 않으므로 받지 않는다(전송량 절감).
                 .on('postgres_changes', { event: '*', schema: 'public', table: 'app_data', filter: 'id=neq.studentStore' }, handleRealtimeAppDataChange)
-                .subscribe();
+                .on('postgres_changes', { event: '*', schema: 'public', table: ATTENDANCE_TABLE }, handleRealtimeAttendanceChange)
+                .on('postgres_changes', { event: '*', schema: 'public', table: SLOT_MEMO_TABLE }, handleRealtimeSlotMemoChange)
+                .subscribe(status => {
+                    // 연결이 끊겼다 다시 붙으면 그 사이의 변경을 못 받았을 수 있으므로 전체를 다시 읽는다.
+                    if (status !== 'SUBSCRIBED') return;
+                    if (realtimeSubscribedOnce) resyncOnForeground();
+                    realtimeSubscribedOnce = true;
+                });
+        }
+
+        var realtimeSubscribedOnce = false;
+
+        function handleRealtimeSlotMemoChange(payload) {
+            const deleted = payload.eventType === 'DELETE';
+            const row = deleted ? payload.old : payload.new;
+            if (!row || !row.week_key || !row.memo_key) return;
+            if (deleted) {
+                if (slotFreeMemos[row.week_key]) delete slotFreeMemos[row.week_key][row.memo_key];
+            } else {
+                if (!slotFreeMemos[row.week_key]) slotFreeMemos[row.week_key] = {};
+                slotFreeMemos[row.week_key][row.memo_key] = row.memo;
+            }
+            refreshCurrentViewSafely();
+        }
+
+        function handleRealtimeAttendanceChange(payload) {
+            const deleted = payload.eventType === 'DELETE';
+            const row = deleted ? payload.old : payload.new;
+            if (!row || !row.week_key || !row.record_key) return;
+            if (deleted) {
+                if (attendanceRecords[row.week_key]) delete attendanceRecords[row.week_key][row.record_key];
+            } else {
+                if (!attendanceRecords[row.week_key]) attendanceRecords[row.week_key] = {};
+                attendanceRecords[row.week_key][row.record_key] = row.data;
+            }
+            refreshCurrentViewSafely();
         }
 
         function handleRealtimeAppDataChange(payload) {
@@ -1455,8 +1539,6 @@
             if (!row || !row.id) return;
 
             if (row.id === 'teacherDataStore') { teacherDataStore = row.data || {}; normalizeSids(); }
-            else if (row.id.startsWith(ATTENDANCE_ROW_PREFIX)) attendanceRecords[row.id.slice(ATTENDANCE_ROW_PREFIX.length)] = row.data || {};
-            else if (row.id === 'slotFreeMemos') slotFreeMemos = row.data || {};
             else if (row.id === 'globalReservations') globalReservations = row.data || [];
             else if (row.id === 'weeklyOverrides') weeklyOverrides = row.data || {};
             else if (row.id === 'smsTemplates') {
@@ -1699,6 +1781,7 @@
             if (realtimeChannel) {
                 supabaseClient.removeChannel(realtimeChannel);
                 realtimeChannel = null;
+                realtimeSubscribedOnce = false;
             }
             await supabaseClient.auth.signOut({ scope: 'local' });
         }

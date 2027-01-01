@@ -2,6 +2,10 @@
 
 강사별 학생/시간표/출석 관리 웹앱. 단일 파일 [index.html](index.html)로 되어 있고, 데이터는 전부 Supabase에 저장됨(로컬 파일이나 별도 백엔드 없음).
 
+## 출석 저장 구조
+
+출석은 `gs_attendance` 표에 한 칸당 한 줄(SQL `../국성티처-로그인/7_출석_한칸씩_분리.sql`, 되돌리기 `8_`). 시간대 박스 자유 메모도 `gs_slot_memo` 표에 하나당 한 줄. Realtime은 바뀐 줄만 보낸다.
+
 ## 로그인·권한 (2026-12-17)
 
 - 화면 로그인은 이름 선택 + 비밀번호 = Supabase Auth(`<아이디>@gukseong.teacher`, index.html의 `LOGIN_IDS`). 권한은 `gs_accounts` 표(site_admin/admin/teacher/sync).
@@ -16,7 +20,7 @@
 - anon key: index.html의 `SUPABASE_ANON_KEY` (line 503 부근)에 있음 — 이걸로 REST API 직접 조회/수정 가능
 - 테이블: `app_data` (컬럼: `id`, `data`, `updated_at`). row 하나에 큰 JSON 덩어리 하나씩 통째로 들어있음:
   - `id = 'teacherDataStore'` → 강사별 학생/시간표
-  - `id = 'attendance:<주차key>'`(예: `attendance:2026-12-26 주차`) → 그 주차의 출석 기록 `{ 기록키: {...} }`. 전송량 때문에 주차별로 나눔(2026-12-26) — 한 row로 다시 합치지 말 것
+  - 출석은 `app_data`가 아니라 `gs_attendance` 표(`week_key`, `record_key`, `data`)에 **한 칸당 한 줄**. 전송량 때문에 나눔 — 한 row로 다시 합치지 말 것. 전체 조회는 rpc `gs_attendance_all`
   - `id = 'weeklyOverrides'` → 주차별 임시 시간표 이동
   - `id = 'slotFreeMemos'`, `'globalReservations'`, `'smsTemplates'`, `'classroomAssignments'` 등도 같은 방식
 
