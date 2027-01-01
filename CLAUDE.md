@@ -6,6 +6,9 @@
 
 출석은 `gs_attendance` 표에 한 칸당 한 줄(SQL `../국성티처-로그인/7_출석_한칸씩_분리.sql`, 되돌리기 `8_`). 시간대 박스 자유 메모도 `gs_slot_memo` 표에 하나당 한 줄. Realtime은 바뀐 줄만 보낸다.
 
+- 출석·메모는 화면에서 **보고 있는 주차만** 받는다. 2달 지난 주차 출석은 PC 자동 작업이 지운다(`../국성티처-백업/tools/auto.js`).
+- 학생 명단·임시 이동은 실시간으로 통째 보내지 않고 DB 트리거가 바뀐 부분을 `gs_changes`에 적는다(`../국성티처-로그인/9_변경분만_전송.sql`). `studentStore` row는 없앴다(아래의 studentStore 설명은 메모리상의 형식을 뜻함).
+
 ## 로그인·권한 (2026-12-17)
 
 - 화면 로그인은 이름 선택 + 비밀번호 = Supabase Auth(`<아이디>@gukseong.teacher`, index.html의 `LOGIN_IDS`). 권한은 `gs_accounts` 표(site_admin/admin/teacher/sync).

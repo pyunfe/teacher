@@ -675,11 +675,11 @@
                     return false;
                 }
                 if (data && data.length > 0) {
-                    const rowStore = data.find(r => r.id === 'studentStore');
-                    const loadedAttendance = await fetchAllAttendanceStrict();
-                    const loadedSlotMemos = await fetchAllSlotMemosStrict();
+                    // 출석·메모는 보고 있는 주차만 받는다. 받는 동안 주차를 바꾸면 그 주차를 다시 받는다.
+                    let week, weekData;
+                    do { week = currentSelectedWeek; weekData = await fetchWeekStrict(week); } while (week !== currentSelectedWeek);
                     data.forEach(row => {
-                        if (row.id === 'teacherDataStore') teacherDataStore = resolveTeacherData(row.data, rowStore && rowStore.data);
+                        if (row.id === 'teacherDataStore') teacherDataStore = row.data || {};
                         if (row.id === 'globalReservations') globalReservations = row.data;
                         if (row.id === 'weeklyOverrides') weeklyOverrides = row.data;
                         if (row.id === 'smsTemplates') smsTemplates = row.data || {};
@@ -691,8 +691,10 @@
                             };
                         }
                     });
-                    attendanceRecords = loadedAttendance;
-                    slotFreeMemos = loadedSlotMemos;
+                    attendanceRecords = {};
+                    slotFreeMemos = {};
+                    loadedWeeks = new Set();
+                    applyWeekData(week, weekData);
                     normalizeSids();
                 }
                 return true;
@@ -857,6 +859,8 @@
             const endsAfterOrAtRet = s.toWeek === null || s.toWeek >= ret;
             const endsBeforeDelEnd = s.toWeek !== null && s.toWeek <= del;       // 퇴원 전에 이미 끝남
             const startsAfterRet = s.fromWeek !== null && s.fromWeek >= ret;     // 복귀 후에 시작
+            // 퇴원·복귀 이력이 등록 시작 주차보다 앞서 있어도(복귀 뒤 등록 주차가 새로 적힌 학생) 이력을 잃지 않는다.
+            if (startsAfterRet && !out.length) { out.push({ fromWeek: s.fromWeek, toWeek: del, endReason: 'leave', ...extra }); const right = { ...s, fromWeek: ret }; delete right.returnedAt; out.push(right); continue; }
             if (endsBeforeDelEnd || startsAfterRet) { out.push(s); continue; }
             if (startsBeforeOrAtDel) {
               const left = { fromWeek: s.fromWeek, toWeek: del, endReason: 'leave', ...extra };
@@ -969,31 +973,17 @@
         }
         function hashTeacherData(tds) { return hashString(canonicalJson(JSON.parse(JSON.stringify(tds)))); }
 
-        // 서버에서 받은 두 row로 최신 teacherDataStore를 결정. remoteStore가 최신이면 새 구조에서 재생성, 어긋났으면(옛 쓰기 감지) 옛 구조 우선.
-        function resolveTeacherData(remoteTds, remoteStore) {
-            if (remoteStore && remoteStore.students && remoteStore.syncedHash && remoteTds) {
-                if (remoteStore.syncedHash === hashTeacherData(remoteTds)) return fromStore(remoteStore);
-                console.warn('studentStore가 teacherDataStore와 어긋남(옛 탭/미니윤철 쓰기 감지) -> teacherDataStore 기준으로 재생성');
-            }
-            return remoteTds;
-        }
-
-        // 새 구조(store)를 저장하고, 거기서 재생성한 teacherDataStore도 저장. 반환: 재생성된 teacherDataStore
-        async function saveStoreAndTds(store, prevSeq) {
+        // 새 구조(store)에서 teacherDataStore를 만들어 저장. 반환: 저장한 teacherDataStore
+        async function saveStoreAndTds(store) {
             const regenerated = fromStore(store);
-            store.schema = STUDENT_STORE_SCHEMA;
-            store.seq = (prevSeq || 0) + 1;
-            store.savedAt = new Date().toISOString();
-            store.syncedHash = hashTeacherData(regenerated);
-            await saveDataToSupabase('studentStore', store);
             await saveDataToSupabase('teacherDataStore', regenerated);
             return regenerated;
         }
         // 옛 구조 객체로 저장(변환 후 saveStoreAndTds). 3단계 이후 쓰기 함수는 쓰지 않음.
-        async function saveStudentStoreAndTds(tds, prevSeq) {
+        async function saveStudentStoreAndTds(tds) {
             const { store, report } = toStore(tds);
             if (report.anomalies.length) console.warn('studentStore 변환 이상 징후:', report.anomalies);
-            return saveStoreAndTds(store, prevSeq);
+            return saveStoreAndTds(store);
         }
 
         // teacherName의 데이터를 저장한다. applyPatch가 주어지면 "지금 로컬에서 바꾼 것과 정확히 같은 의미의
@@ -1005,16 +995,14 @@
             const editedTeacherData = teacherDataStore[teacherName];
             return enqueueSave('teacherDataStore', async () => {
                 const remoteTds = await fetchLatestRemoteDataStrict('teacherDataStore');
-                const remoteStore = await fetchLatestRemoteDataStrict('studentStore');
-                const latest = resolveTeacherData(remoteTds, remoteStore);
-                if (latest) teacherDataStore = latest;
+                if (remoteTds) teacherDataStore = remoteTds;
                 if (applyPatch) {
                     if (!teacherDataStore[teacherName]) initDefaultTeacherData(teacherName);
                     applyPatch(teacherDataStore[teacherName]);
                 } else {
                     teacherDataStore[teacherName] = editedTeacherData;
                 }
-                teacherDataStore = await saveStudentStoreAndTds(teacherDataStore, remoteStore && remoteStore.seq);
+                teacherDataStore = await saveStudentStoreAndTds(teacherDataStore);
                 refreshCurrentViewSafely();
             });
         }
@@ -1130,16 +1118,13 @@
             s.toWeek = lastWeek; return true;
         }
 
-        // 연산을 서버 최신본에 적용해 저장 (최신본 조회 -> 연산 -> studentStore 저장 -> 재생성한 teacherDataStore 저장)
+        // 연산을 서버 최신본에 적용해 저장 (최신본 조회 -> 새 구조로 변환 -> 연산 -> teacherDataStore 저장)
         async function saveStoreOp(storeOp) {
             return enqueueSave('teacherDataStore', async () => {
                 const remoteTds = await fetchLatestRemoteDataStrict('teacherDataStore');
-                const remoteStore = await fetchLatestRemoteDataStrict('studentStore');
-                const fresh = remoteStore && remoteStore.students && remoteStore.syncedHash && remoteTds && remoteStore.syncedHash === hashTeacherData(remoteTds);
-                const store = fresh ? remoteStore : toStore(remoteTds || teacherDataStore).store;
-                if (!fresh) console.warn('studentStore가 없거나 어긋나 teacherDataStore 기준으로 재생성');
+                const store = toStore(remoteTds || teacherDataStore).store;
                 storeOp(store);
-                teacherDataStore = await saveStoreAndTds(store, remoteStore && remoteStore.seq);
+                teacherDataStore = await saveStoreAndTds(store);
                 refreshCurrentViewSafely();
             });
         }
@@ -1150,6 +1135,40 @@
             teacherDataStore = fromStore(toStore(teacherDataStore).store);
         }
         // ===== /3단계 연산 =====
+
+        // 출석·메모를 받아 둔 주차. 받지 않은 주차의 실시간 알림은 무시한다(열 때 새로 받음).
+        var loadedWeeks = new Set();
+
+        async function fetchWeekRowsStrict(table, columns, orderBy, weekKey) {
+            const rows = [];
+            for (let from = 0; ; from += 1000) {   // 한 번에 1,000줄까지만 온다
+                let res;
+                try {
+                    res = await supabaseClient.from(table).select(columns).eq('week_key', weekKey).order(orderBy).range(from, from + 999);
+                } catch (err) {
+                    throw makeRemoteReadError(table, err);
+                }
+                if (res.error) throw makeRemoteReadError(table, res.error);
+                rows.push(...res.data);
+                if (res.data.length < 1000) return rows;
+            }
+        }
+        async function fetchWeekStrict(weekKey) {
+            if (!supabaseClient) return { records: attendanceRecords[weekKey] || {}, memos: slotFreeMemos[weekKey] || {} };
+            const [att, memo] = await Promise.all([
+                fetchWeekRowsStrict(ATTENDANCE_TABLE, 'record_key,data', 'record_key', weekKey),
+                fetchWeekRowsStrict(SLOT_MEMO_TABLE, 'memo_key,memo', 'memo_key', weekKey)
+            ]);
+            return {
+                records: Object.fromEntries(att.map(r => [r.record_key, r.data])),
+                memos: Object.fromEntries(memo.map(r => [r.memo_key, r.memo]))
+            };
+        }
+        function applyWeekData(weekKey, weekData) {
+            attendanceRecords[weekKey] = weekData.records;
+            slotFreeMemos[weekKey] = weekData.memos;
+            loadedWeeks.add(weekKey);
+        }
 
         // 전체 주차의 출석을 서버에서 읽는다. 반환 구조: { [주차key]: { [기록키]: {status, memo} } }
         // 표를 그대로 조회하면 1,000줄까지만 오므로 서버 함수로 한 번에 받는다.
@@ -1189,19 +1208,6 @@
                 }
                 refreshCurrentViewSafely();
             });
-        }
-
-        // 전체 주차의 박스 자유 메모를 서버에서 읽는다.
-        async function fetchAllSlotMemosStrict() {
-            if (!supabaseClient) return slotFreeMemos;
-            let res;
-            try {
-                res = await supabaseClient.rpc('gs_slot_memo_all');
-            } catch (err) {
-                throw makeRemoteReadError('slotFreeMemos', err);
-            }
-            if (res.error) throw makeRemoteReadError('slotFreeMemos', res.error);
-            return res.data || {};
         }
 
         // 시간대 박스 자유 메모 한 칸(주차+강사+슬롯 단위)만 저장
@@ -1437,9 +1443,13 @@
 
             // 다음 주차 출석부는 관리자 모드에서만 선택할 수 있다 (강사 모드는 이번 주차까지만).
             const lastWeekIdx = diffWeeks + (isAdminLoggedIn ? 1 : 0);
+            // 출석은 2달치만 보관한다(PC 자동 정리 스크립트와 같은 기준).
+            const keepFrom = new Date(currentSaturday);
+            keepFrom.setMonth(keepFrom.getMonth() - 2);
             for (let i = 0; i <= lastWeekIdx; i++) {
                 let satDateObj = new Date(baseStartDate);
                 satDateObj.setDate(baseStartDate.getDate() + (i * 7));
+                if (satDateObj < keepFrom) continue;
 
                 let saturdayDate = getFormattedDate(satDateObj);
                 let fridayDate = getFormattedDate(new Date(satDateObj.getTime() - 86400000));
@@ -1494,8 +1504,9 @@
             if (realtimeChannel) return;
             realtimeChannel = supabaseClient
                 .channel('app_data_sync')
-                // studentStore(사본)는 화면에서 쓰지 않으므로 받지 않는다(전송량 절감).
-                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_data', filter: 'id=neq.studentStore' }, handleRealtimeAppDataChange)
+                // 학생 명단·임시 이동은 통째로 받지 않고 바뀐 부분(gs_changes)만 받는다(전송량 절감).
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'app_data', filter: 'id=in.(globalReservations,smsTemplates,classroomAssignments)' }, handleRealtimeAppDataChange)
+                .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'gs_changes' }, handleRealtimeDataChange)
                 .on('postgres_changes', { event: '*', schema: 'public', table: ATTENDANCE_TABLE }, handleRealtimeAttendanceChange)
                 .on('postgres_changes', { event: '*', schema: 'public', table: SLOT_MEMO_TABLE }, handleRealtimeSlotMemoChange)
                 .subscribe(status => {
@@ -1508,10 +1519,41 @@
 
         var realtimeSubscribedOnce = false;
 
+        // 강사 한 명의 바뀐 부분을 로컬 명단에 반영. 맞출 수 없으면 false(전체를 다시 읽는다).
+        function applyTeacherChange(c) {
+            if (c.removed) { delete teacherDataStore[c.teacher]; return true; }
+            if (c.full) { teacherDataStore[c.teacher] = c.full; normalizeSids(); return true; }
+            const prev = teacherDataStore[c.teacher];
+            if (!prev) return false;
+            const bySid = new Map((prev.students || []).map(s => [s.sid, s]));
+            (c.students || []).forEach(s => bySid.set(s.sid, s));
+            const order = c.order || (prev.students || []).map(s => s.sid);
+            const students = order.map(sid => bySid.get(sid));
+            if (students.some(s => !s)) return false;
+            const rest = c.rest || Object.assign({}, prev);
+            teacherDataStore[c.teacher] = Object.assign({}, rest, { students });
+            return true;
+        }
+
+        function handleRealtimeDataChange(payload) {
+            const row = payload.new;
+            if (!row || !row.change) return;
+            const c = row.change;
+            if (c.resync) { resyncOnForeground(); return; }
+            if (row.doc === 'teacherDataStore') {
+                if (!applyTeacherChange(c)) { resyncOnForeground(); return; }
+            } else if (row.doc === 'weeklyOverrides') {
+                if (!weeklyOverrides[c.week]) weeklyOverrides[c.week] = {};
+                if (c.value === null) delete weeklyOverrides[c.week][c.teacher];
+                else weeklyOverrides[c.week][c.teacher] = c.value;
+            } else return;
+            refreshCurrentViewSafely();
+        }
+
         function handleRealtimeSlotMemoChange(payload) {
             const deleted = payload.eventType === 'DELETE';
             const row = deleted ? payload.old : payload.new;
-            if (!row || !row.week_key || !row.memo_key) return;
+            if (!row || !row.week_key || !row.memo_key || !loadedWeeks.has(row.week_key)) return;
             if (deleted) {
                 if (slotFreeMemos[row.week_key]) delete slotFreeMemos[row.week_key][row.memo_key];
             } else {
@@ -1524,7 +1566,7 @@
         function handleRealtimeAttendanceChange(payload) {
             const deleted = payload.eventType === 'DELETE';
             const row = deleted ? payload.old : payload.new;
-            if (!row || !row.week_key || !row.record_key) return;
+            if (!row || !row.week_key || !row.record_key || !loadedWeeks.has(row.week_key)) return;
             if (deleted) {
                 if (attendanceRecords[row.week_key]) delete attendanceRecords[row.week_key][row.record_key];
             } else {
@@ -1704,6 +1746,7 @@
 
         async function enterApp(access) {
             isAdminLoggedIn = access.isAdmin;
+            initWeeks(); // 불러올 주차를 먼저 정한다
             if (!(await loadDataFromSupabase())) {
                 alert("데이터를 불러오지 못했습니다. 인터넷 연결을 확인하고 새로고침(F5)해 주세요.");
                 return;
@@ -1802,6 +1845,18 @@
         }
 
         async function changeWeek(weekKey) {
+            // 처음 여는 주차는 받아온 뒤에 화면을 바꾼다(받기 전에 누르면 기본값 '출석'이 저장될 수 있음).
+            if (!loadedWeeks.has(weekKey)) {
+                const select = document.getElementById("week-select");
+                try {
+                    applyWeekData(weekKey, await fetchWeekStrict(weekKey));
+                } catch (err) {
+                    select.value = currentSelectedWeek;
+                    alert("그 주차 출석을 불러오지 못했습니다. 인터넷 연결을 확인하고 다시 선택해 주세요.");
+                    return;
+                }
+                if (select.value !== weekKey) return;   // 받는 사이에 다른 주차를 고름
+            }
             currentSelectedWeek = weekKey;
             updateSectionDateLabels();
             if (moveSelectionModeActive) toggleMoveSelectionMode();
