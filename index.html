@@ -5240,11 +5240,13 @@
         var spNoteWeek = {};     // 특강 id -> 보고 있는 주의 월요일 (YYYY-MM-DD)
         var spNoteData = {};     // 특강 id -> 수강생 배열 [{student_id,name,school,grade,notes:{날짜:'출석'|'차감'}}] (전체 기간)
         var SP_DEPOSIT = 100000, SP_DEDUCT = 10000;   // 통특강 보증금, 차감 1회당 금액
+        // 학생별 비고(날짜와 무관)는 sp_notes에 이 가짜 날짜 한 줄로 저장한다. 보증금 계산에서는 뺀다.
+        var SP_MEMO_DAY = '1900-01-01';
 
         // 남은 보증금 = 10만원 - (전체 기간의 차감 횟수 × 1만원), 0원 아래로는 내려가지 않는다.
         function spDepositHtml(st) {
             var notes = st.notes || {};
-            var n = Object.keys(notes).filter(function (d) { return notes[d] === '차감'; }).length;
+            var n = Object.keys(notes).filter(function (d) { return d !== SP_MEMO_DAY && notes[d] === '차감'; }).length;
             var left = Math.max(0, SP_DEPOSIT - n * SP_DEDUCT);
             return '<span class="' + (n ? 'text-[#b91c1c]' : 'text-zinc-700') + '">' + left.toLocaleString('ko-KR') + '원</span>';
         }
@@ -5274,6 +5276,8 @@
             var ls = spNoteVisible();
             if (!ls.length) { box.innerHTML = ''; return; }
             var today = spToday();
+            // 비고를 입력하는 중에 표가 다시 그려져도 커서가 남게 한다.
+            var act = document.activeElement, focusId = act && box.contains(act) ? act.id : '', caret = focusId ? act.selectionStart : 0;
             box.innerHTML = ls.map(function (l) {
                 var m = /^(\d{4}-\d{2}-\d{2}) ~ (\d{4}-\d{2}-\d{2})$/.exec(l.description || '');
                 if (!m) return '';
@@ -5291,8 +5295,8 @@
                     return '<th class="border border-zinc-200 px-2 py-2 text-xs font-bold ' + (d === today ? 'bg-primary text-white' : out ? 'bg-zinc-100 text-zinc-400' : 'bg-zinc-50 text-zinc-700') + '" style="min-width:120px">' + spFmtDate(d) + '</th>';
                 }).join('');
                 var body;
-                if (!rows) body = '<tr><td colspan="8" class="text-center text-xs text-zinc-400 py-6">' + (rows === undefined || rows === null ? '불러오는 중...' : '') + '</td></tr>';
-                else if (!rows.length) body = '<tr><td colspan="8" class="text-center text-xs text-zinc-400 py-6">신청한 학생이 없습니다.</td></tr>';
+                if (!rows) body = '<tr><td colspan="9" class="text-center text-xs text-zinc-400 py-6">' + (rows === undefined || rows === null ? '불러오는 중...' : '') + '</td></tr>';
+                else if (!rows.length) body = '<tr><td colspan="9" class="text-center text-xs text-zinc-400 py-6">신청한 학생이 없습니다.</td></tr>';
                 else body = rows.map(function (x, i) {
                     var cells = days.map(function (d) {
                         var out = d < m[1] || d > m[2];
@@ -5301,6 +5305,7 @@
                     }).join('');
                     return '<tr><td class="border border-zinc-200 px-2 py-1 text-center text-[11px] text-zinc-400 bg-zinc-50">' + (i + 1) + '</td>' +
                         '<td class="border border-zinc-200 px-2 py-1 text-xs font-bold text-zinc-900 whitespace-nowrap bg-zinc-50">' + spEsc(x.name) + ' <span class="font-normal text-zinc-500">(' + spEsc(spSchoolGrade(x.school, x.grade)) + ')</span></td>' +
+                        '<td class="border border-zinc-200 px-1 py-1">' + spMemoInput(l.id, x) + '</td>' +
                         '<td id="sp-dep-' + l.id + '-' + x.student_id + '" class="border border-zinc-200 px-2 py-1 text-center text-xs font-bold whitespace-nowrap">' + spDepositHtml(x) + '</td>' + cells + '</tr>';
                 }).join('');
                 return '<div class="bg-white p-5 rounded-2xl shadow-sm border border-zinc-200">' +
@@ -5314,14 +5319,21 @@
                     '<div class="overflow-x-auto"><table class="w-full border-collapse"><thead><tr>' +
                     '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs w-10">#</th>' +
                     '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs" style="min-width:130px">이름</th>' +
+                    '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs" style="min-width:180px">비고</th>' +
                     '<th class="border border-zinc-200 bg-zinc-50 px-2 py-2 text-xs" style="min-width:90px">보증금</th>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div></div>';
             }).join('');
+            var again = focusId && document.getElementById(focusId);
+            if (again) { again.focus(); if (again.setSelectionRange) again.setSelectionRange(caret, caret); }
         }
         async function spNoteLoad(lid, from, to) {
             spNoteData[lid] = null;   // 불러오는 중(다시 요청하지 않음)
-            var res = await spRpc('sp_note_roster', { p_lecture: lid, p_from: from, p_to: to });
+            var res = await spRpc('sp_note_roster', { p_lecture: lid, p_from: SP_MEMO_DAY, p_to: to });
             if (res.error) { alert('명단을 불러오지 못했습니다: ' + res.error.message); spNoteData[lid] = []; }
-            else spNoteData[lid] = res.data || [];
+            else spNoteData[lid] = (res.data || []).map(function (x) {
+                // 비고 날짜까지 함께 받았으므로, 특강 시작 전의 다른 기록은 버린다.
+                Object.keys(x.notes || {}).forEach(function (d) { if (d !== SP_MEMO_DAY && d < from) delete x.notes[d]; });
+                return x;
+            });
             spNoteRender();
         }
         function spNoteNav(lid, dir) {
@@ -5352,6 +5364,34 @@
                 if (dep) dep.innerHTML = spDepositHtml(st);
             }
             cell.innerHTML = spNoteButtons(lid, sid, ymd, (st.notes && st.notes[ymd]) || '');
+        }
+
+        // 학생별 비고 입력칸. 다른 곳을 누르거나 Enter를 치면 저장한다.
+        function spMemoInput(lid, st) {
+            var v = st.memoDraft !== undefined ? st.memoDraft : (st.notes && st.notes[SP_MEMO_DAY]) || '';
+            return '<input type="text" id="sp-memo-' + lid + '-' + st.student_id + '" value="' + spEsc(v) + '" maxlength="200" title="' + spEsc(v) + '" ' +
+                'oninput="spMemoType(' + lid + ',\'' + st.student_id + '\',this)" onblur="spMemoSave(' + lid + ',\'' + st.student_id + '\')" ' +
+                'onkeydown="if (event.key === \'Enter\' && !event.isComposing) this.blur()" ' +
+                'class="w-full text-xs px-2 py-1 rounded border border-zinc-200 focus:border-primary focus:outline-none">';
+        }
+        function spMemoStudent(lid, sid) {
+            return (spNoteData[lid] || []).filter(function (x) { return x.student_id === sid; })[0];
+        }
+        function spMemoType(lid, sid, input) {
+            var st = spMemoStudent(lid, sid);
+            if (st) st.memoDraft = input.value;
+            input.title = input.value;
+        }
+        async function spMemoSave(lid, sid) {
+            var st = spMemoStudent(lid, sid);
+            if (!st || st.memoDraft === undefined) return;
+            var value = st.memoDraft.trim();
+            if (value === ((st.notes && st.notes[SP_MEMO_DAY]) || '')) { delete st.memoDraft; return; }
+            var res = await spRpc('sp_note_set', { p_lecture: lid, p_student: sid, p_day: SP_MEMO_DAY, p_note: value });
+            if (res.error) { alert('비고를 저장하지 못했습니다: ' + res.error.message); return; }   // 입력한 글은 남겨 둔다
+            st.notes = st.notes || {};
+            if (value) st.notes[SP_MEMO_DAY] = value; else delete st.notes[SP_MEMO_DAY];
+            if (st.memoDraft !== undefined && st.memoDraft.trim() === value) delete st.memoDraft;
         }
 
         function spPickDate(key, id) {
